@@ -1,0 +1,60 @@
+name: bench
+
+# 资源占用基准（scripts/bench/，结果见运行页的摘要与 bench 产物；docs/perf.md 记的就是这里的数）。
+# 只在 sync-* / bench/* 分支推送或手动触发时跑；不推镜像、不发版。全程只在 runner 的 127.0.0.1 上。
+on:
+  push:
+    branches: ['sync-*', 'bench/**']
+    paths: ['agent/**', 'scripts/**', '.github/workflows/bench.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MEOWX_CACHE: ${{ github.workspace }}/.cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+
+      - name: prepare
+        run: |
+          W=$RUNNER_TEMP/bench; mkdir -p $W/bin
+          # 内核：上游发布的（同线上镜像）+ 同一提交加 with_low_memory 从源码编
+          scripts/fetch-core.sh amd64 $W/bin/core-std
+          CORE_EXTRA_TAGS=with_low_memory scripts/build-core.sh amd64 $W/bin/core-lowmem
+          scripts/fetch-tailscale.sh amd64 $W/bin
+          scripts/fetch-geo.sh $W/geo
+          # 控制服务：main（改动前）与这个分支
+          (cd agent && CGO_ENABLED=0 go build -trimpath -o $W/bin/agent-new .)
+          cp -r agent/web $W/web-new
+          git worktree add -q $RUNNER_TEMP/old origin/main
+          (cd $RUNNER_TEMP/old/agent && CGO_ENABLED=0 go build -trimpath -o $W/bin/agent-old .)
+          cp -r $RUNNER_TEMP/old/agent/web $W/web-old
+          $W/bin/core-std -v; $W/bin/core-lowmem -v; ls -la $W/bin
+          echo "W=$W" >> "$GITHUB_ENV"
+
+      - name: bench
+        run: |
+          ulimit -n 65536
+          scripts/bench/run-all.sh "$W" | tee "$W/result.md"
+          cat "$W/result.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench
+          path: ${{ env.W }}/result.md

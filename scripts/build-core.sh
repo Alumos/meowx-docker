@@ -7,12 +7,15 @@
 # v0.5.8 连主控先试 IPv4，连不上才用 IPv6；v0.5.9 多了 panel local-rules 子命令（本地规则同步到主控）；
 # v0.6.0 多了管理员自选转发链入口：/meowx/entries 的 candidates / pin / probe 接口与固定自动解除的 hook；
 # v0.6.1 复用节点集解析与按来源名称覆写前置代理、TUN 描述符原子设置 O_CLOEXEC；
-# v0.6.2 po0 被限流（429）时沿用上一轮够新的结果，多了 panel po0 panel-set / panel-reset（主控下发的 po0 在本机修改））。Actions 从 GitHub 拉源码
+# v0.6.2 po0 被限流（429）时沿用上一轮够新的结果，多了 panel po0 panel-set / panel-reset（主控下发的 po0 在本机修改））。
+# CORE_TAG 是这个提交对应的上游发布：scripts/fetch-core.sh 直接取上游 Release 里编好的（同样的 tags），取不到才用这里从源码编。
+# 两个要一起改（fetch-core.sh 会核对 tag 是不是正好指向 CORE_REF）。从源码编时 Actions 从 GitHub 拉源码
 set -euo pipefail
 GOARCH="${1:?amd64 | arm64}"
 OUT="${2:?输出路径}"
 CORE_REPO="https://github.com/mmwx-group/meowx-core.git"
 CORE_REF="${CORE_REF:-301d265}"
+CORE_TAG="${CORE_TAG:-v0.6.2}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="${MEOWX_CACHE:-$ROOT/.cache}/meowx-core"
 
@@ -31,7 +34,7 @@ for p in "$ROOT"/patches/core/*.patch; do [ -e "$p" ] || continue; git -C "$SRC"
 
 VERSION="meowx-docker-$(git -C "$SRC" rev-parse --short HEAD)"
 (cd "$SRC" && CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath \
-    -tags with_gvisor,no_easytier,no_tailscale,no_zerotier \
+    -tags "with_gvisor,no_easytier,no_tailscale,no_zerotier${CORE_EXTRA_TAGS:+,$CORE_EXTRA_TAGS}" \
     -ldflags "-s -w -X github.com/metacubex/mihomo/constant.Version=$VERSION" \
     -o "$OUT" .)
 echo "$OUT ($VERSION)"

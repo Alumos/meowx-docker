@@ -1,12 +1,12 @@
 name: build
 
 # 只做 amd64，跑在 GitHub 的 ubuntu-latest（原生 x86，不用 qemu / buildx 多架构）。
-# 推 main：测试 + 构建镜像，推 ghcr.io/alumos/meowx-docker:edge。
+# 推 main：测试 + 构建镜像，推 ghcr.io/alumos/meowx-docker:edge。推 sync-* 分支：只测试 + 构建镜像（验证），不推。
 # 打 tag（v*，要与仓库根目录 VERSION 一致）：再推 :<版本> 与 :latest，并发 GitHub Release（附离线镜像包、docker-compose.yaml）。
 # 手动触发：同推 main。
 on:
   push:
-    branches: [main]
+    branches: [main, 'sync-*']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -64,11 +64,12 @@ jobs:
           go vet ./...
           go test ./...
 
-      # 内核源码（按固定提交）与 tailscale 安装包：缓存起来，下次不用重新拉
+      # 内核（上游发布的压缩包；取不到时按固定提交从源码编，源码也缓存）与 tailscale 安装包：缓存起来，下次不用重新拉
       - uses: actions/cache@v4
         with:
           path: |
             .cache/meowx-core
+            .cache/meowx-core-*.gz
             .cache/tailscale_*.tgz
           key: core-${{ steps.version.outputs.core }}-${{ hashFiles('scripts/fetch-tailscale.sh') }}
           restore-keys: core-
@@ -94,7 +95,7 @@ jobs:
           docker images "$IMAGE"
 
       - name: push
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           v="${{ steps.version.outputs.version }}"
