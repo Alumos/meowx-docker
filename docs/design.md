@@ -20,7 +20,8 @@
   实测容器里 uid 0、看得到宿主网卡、能建 TUN、能开 netfilter netlink。
 - **镜像就地构建**：compose 带 `build:`（`FROM scratch` + `rootfs/` 里的静态程序，`pull_policy: build`），
   不连任何镜像仓库（飞牛配了 docker.fnnas.com 等加速，但我们用不着）。实测构建出的镜像 6.6MB。
-- fpk = tar.gz：`app.tgz`（应用目录，装到 `/vol<N>/@appcenter/meowx`，即 `TRIM_APPDEST`）+ `manifest` + `cmd/` + `config/` + `ui/` + 图标 + 端口说明 `meowx.sc`。
+- fpk = tar.gz：`app.tgz`（应用目录，装到 `/vol<N>/@appcenter/meowx`，即 `TRIM_APPDEST`）+ `manifest` + `cmd/` + `config/` + 图标 + 端口说明 `meowx.sc`。
+  桌面入口 `ui/` 要放在 app.tgz 里（`desktop_uidir` 相对应用目录）：0.1.4 以前放在安装包最外层，飞牛装完就丢掉、桌面上没有图标。
   数据目录 `TRIM_PKGVAR` = `/vol<N>/@appdata/meowx`，挂进容器 `/data`。安装：`appcenter-cli install-fpk <fpk> -v <卷号>`（root）。
 - 平台 `platform = x86 | arm`，不能写多个值：x86 与 arm 各出一个包。
 - **一键更新**（0.1.1 起）：appcenter-cli 没有保留数据的升级（`install-fpk` 拒绝已装的应用，`install-local` 是先卸载再装）。
@@ -67,6 +68,10 @@ fpk
   飞牛自带的策略路由 `from <NAS 地址> lookup route_<网卡>`（优先级 10）让「NAS 回外网访问者的包」走原路，不会被 TUN 吸走——要实测。
 - **方案 B（A 不行时）**：照 `hijack.ut` 用 nftables（TPROXY / redirect + 策略路由 + fwmark 放行内核自己），
   用 Go 的 netlink 库（google/nftables，Apache-2.0）下发；内核的出站打 `routing-mark` 放行（OpenWrt 版用 cgroup，容器里不好用）。
+- **绕过节点服务器地址**（同 OpenWrt 版，缺省开）：订阅里各节点的服务器地址不走透明代理（设备自己也开着代理客户端时不被再代理一层）。
+  节点 IP 写进 TUN 的 `route-exclude-address`，内核起来后经 `/dns/query` 解析节点域名（每 30 分钟刷新），新地址用策略路由
+  `to <节点> lookup main`（优先级 8998，在内核的 9000 前面）补上，旁路由与 REDIRECT 退化时并进不代理的地址；fake-ip 黑名单模式下
+  节点域名并进 `fake-ip-filter`。代码在 `internal/proxyserver`、`app.refreshProxyServers`。
 - **安全阀**：开透明代理时 agent 先记好要撤的东西，规则生效后 N 分钟内没在网页上点「保留」就自动撤掉（防止把 SSH / 网页都断了）；
   agent 退出（容器停、卸载）时一律撤掉。
 
@@ -76,6 +81,14 @@ fpk
 - `meowx-core panel mesh …` 目前只在 meowx-openwrt 的补丁 003 里，NAS 版编内核时同样打上（以后并进 meowx-core）。
 - tailscaled 在容器里用内核网卡（`tailscale0`），状态目录 `/data/tailscale`；局域网转发、映射段的 DNAT、masquerade 同 OpenWrt 版。
 - 网关如果是已在喵窝开放同一网段的 OpenWrt 路由器：NAS 再申报同一段会被主控判冲突、改成映射段——测试时先只开放 NAS 本机。
+- **白名单直连**（规格 miaomiaowuC/Design/meshnet-whitelist-direct.md §B）：喵窝开着、入网成功、「白名单节点经喵窝连线」没关时，
+  拉登录主控（含订阅域名、从主控账户导入的）的订阅带 `X-MeowX-Mesh: on`，否则 `off`；别家机场的订阅不带（`store.MeshHeaderValue`）。
+  主控下发的喵窝版节点（`_mmwx-mesh: true`，server = 白名单服务器的 100.64.x.y）在生成运行配置时处理（`runcfg/meshnodes.go`）：
+  生效时保留、写 `interface-name: tailscale0`，不生效时拿掉并从各组摘掉（空组补 DIRECT）、rules / sub-rules 里指向它们的规则
+  整行删掉（含逻辑规则），都去掉私有字段。不加 dialer-proxy
+  （内核编译时去掉了 tailscale 出站，走内核网卡就够）；写 interface-name 是因为透明代理开着时 TUN 的 auto-detect-interface 会把内核的
+  出站连接一律绑到默认网卡，100.64.x.y 也会被绑出去。飞牛版与 Docker 版一样是内核网卡（Docker 版要宿主网络 + `/dev/net/tun`，
+  没有就起不了 tailscaled、喵窝开不了，也就不会生效）。打洞失败时经中继，速度受中继限制。
 
 ## 7. 网页界面
 
@@ -83,6 +96,12 @@ fpk
 - 页面：概览（运行状态、出口、流量、开关）/ 订阅与主控账户 / 节点（代理组切换、测速）/ 透明代理与旁路由 / 喵窝 / 连接与日志 / 设置。
 - 观感同 MeowX 品牌（奶白底、白卡、玫红 / 樱粉强调，跟随系统深浅色）。不引网页框架的话就用 Preact + htm（MIT，约 10KB，随包带，不连 CDN）。
 - 网页没有登录：飞牛自己的会话管不到我们的端口。第一版只听局域网，设置里可设访问密码（OpenWrt 版的 `authentication` 同理）。
+
+## 7½. 通用 Docker 版
+
+2026-11-10 起同一套控制服务另出一个通用 Docker 版（群晖 / 威联通 / 绿联等），见 [docker.md](docker.md)：
+`MEOWX_PLATFORM` 决定外壳（缺省 fnos，飞牛版行为不变），防火墙另有 iptables 后端（群晖没有 nf_tables / TPROXY / NETMAP），
+运行时探测、可用环境变量强制（`internal/fw`）。飞牛版的 fpk 照旧 `FROM scratch` 就地构建，不受影响。
 
 ## 8. 分期
 

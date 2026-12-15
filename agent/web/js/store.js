@@ -13,7 +13,12 @@ export const state = {
     dirty: new Set(),  // 有没保存修改的页签
     release: null,     // GET /api/update：有没有新版本
     upgrading: null,   // 一键更新已提交：{ version, at(毫秒) }，控制服务的版本号变成它就刷新页面
+    localRules: null,  // 本地规则的视图（GET /api/local-rules），连接页与本地规则页共用，见 localrules.js
+    entryFocus: null,  // 要在节点页打开哪条转发链的选入口气泡 {chainId, source}（固定入口被自动回退的提醒里点「换一个入口」，见 pages/entrypick.js）
 };
+
+// 通用 Docker 版（群晖 / 威联通 / 绿联…）：不经飞牛应用中心，文案与更新入口不同
+export const isDocker = () => !!state.status?.platform && state.status.platform != 'fnos';
 
 const listeners = new Set();
 

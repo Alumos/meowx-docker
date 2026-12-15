@@ -10,23 +10,33 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mmwx-group/meowx-fnos/agent/internal/app"
 	"github.com/mmwx-group/meowx-fnos/agent/internal/core"
+	"github.com/mmwx-group/meowx-fnos/agent/internal/extras"
 	"github.com/mmwx-group/meowx-fnos/agent/internal/hijack"
+	"github.com/mmwx-group/meowx-fnos/agent/internal/mesh"
+	"github.com/mmwx-group/meowx-fnos/agent/internal/platform"
 	"github.com/mmwx-group/meowx-fnos/agent/internal/store"
 )
 
 type Server struct {
 	App *app.App
 	Web fs.FS // 网页界面静态文件
+
+	extras extras.Cache // 节点页的回程奖牌 / 解锁结论（主控按需拉，缓存 10 分钟）
 }
 
 func (s *Server) Handler() http.Handler {
@@ -42,6 +52,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/runconfig", s.runConfig)
 	mux.HandleFunc("GET /api/update", s.updateCheck)
 	mux.HandleFunc("POST /api/update", s.updateInstall)
+	mux.HandleFunc("GET /api/speedtest/history", s.speedHistory)
+	mux.HandleFunc("POST /api/speedtest/history", s.speedHistoryAdd)
+	mux.HandleFunc("DELETE /api/speedtest/history", s.speedHistoryClear)
+	mux.HandleFunc("PATCH /api/speedtest/history/{id}", s.speedHistoryBoard)
+	mux.HandleFunc("GET /api/speedtest/board", s.speedBoard)
+	mux.HandleFunc("PUT /api/speedtest/board", s.speedBoardSet)
+	mux.HandleFunc("POST /api/speedtest/board/reset", s.speedBoardReset)
+	mux.HandleFunc("POST /api/speedtest/grant", s.speedGrant)
+	mux.HandleFunc("POST /api/internal/subscription-changed/{token}", s.subscriptionChanged)
 	mux.HandleFunc("GET /api/logs", s.logs)
 	mux.HandleFunc("DELETE /api/logs", s.clearLogs)
 
@@ -63,10 +82,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/panel/po0", s.panelPo0)
 	mux.HandleFunc("POST /api/panel/ggy", s.panelGGY)
 	mux.HandleFunc("POST /api/panel/akile", s.panelAkile)
+	mux.HandleFunc("GET /api/node-extras", s.nodeExtras)
+
+	mux.HandleFunc("GET /api/local-rules", s.localRules)
+	mux.HandleFunc("PUT /api/local-rules", s.localRuleSave)
+	mux.HandleFunc("DELETE /api/local-rules", s.localRuleDelete)
+	mux.HandleFunc("POST /api/local-rules/preview", s.localRulesPreview)
+	mux.HandleFunc("POST /api/local-rules/sync", s.localRulesSync)
+	mux.HandleFunc("POST /api/local-rules/remote-remove", s.localRuleRemoteRemove)
 
 	mux.HandleFunc("GET /api/mesh", s.meshView)
 	mux.HandleFunc("PUT /api/mesh", s.meshSave)
 	mux.HandleFunc("POST /api/mesh/leave", s.meshLeave)
+	mux.HandleFunc("GET /api/mesh/panel", s.meshPanel)
+	mux.HandleFunc("PUT /api/mesh/whitelist", s.meshWhitelist)
+	mux.HandleFunc("GET /api/mesh/relay", s.meshRelay)
+	mux.HandleFunc("PUT /api/mesh/relay", s.meshRelaySave)
+	mux.HandleFunc("GET /api/mesh/paths", s.meshPaths)
+	mux.HandleFunc("GET /api/mesh/netcheck", s.meshNetcheck)
 
 	mux.Handle("/api/core/", s.coreProxy())
 	mux.Handle("/", http.FileServerFS(s.Web))
@@ -87,7 +120,9 @@ func (s *Server) sessionToken(password string) string {
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pw := s.App.Settings.Get().Web.Password
-		if pw == "" || !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/login" || r.URL.Path == "/api/status" {
+		// /api/internal/ 是内核的回调：不走网页密码，由处理函数自己认回环来源 + 地址里的随机凭证
+		if pw == "" || !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/login" || r.URL.Path == "/api/status" ||
+			strings.HasPrefix(r.URL.Path, "/api/internal/") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -125,13 +160,18 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(cookieName)
 		needLogin = err != nil || !hmac.Equal([]byte(c.Value), []byte(s.sessionToken(st.Web.Password)))
 	}
-	out := map[string]any{"version": s.App.Version, "need_login": needLogin}
+	pf := platform.Current()
+	out := map[string]any{"version": s.App.Version, "need_login": needLogin, "platform": pf.ID, "edition": pf.Edition}
 	if !needLogin {
 		out["enabled"] = st.Enabled
 		out["profile"] = st.Profile
 		out["core"] = s.App.Core.Status()
 		out["error"] = s.App.LastError()
 		out["mixed_port"] = st.Mixin.MixedPort
+		// 本机固定的入口最近一次被自动回退（管理员自选转发链入口），网页弹提示用；没有就不出这个键
+		if n := s.App.EntryPinNotice(); n != nil {
+			out["entry_pin"] = n
+		}
 	}
 	writeJSON(w, out)
 }
@@ -146,8 +186,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &next) {
 		return
 	}
+	testURL, err := store.NormalizeTestURL(next.TestURL)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	next.TestURL = testURL
 	prev := s.App.Settings.Get()
 	saved, err := s.App.Settings.Update(func(cur *store.Settings) error {
+		// 本地规则由 /api/local-rules 那组接口单独改：整份替换时保留原值（别的页签拿着旧的整份存回来也盖不掉）
+		next.LocalRules = cur.LocalRules
 		*cur = next
 		return nil
 	})
@@ -276,6 +324,7 @@ func (s *Server) addProfile(w http.ResponseWriter, r *http.Request) {
 
 // 新加的订阅：要求「用它」或还没有在用的订阅时直接切过去（同客户端：导入即切过去）
 func (s *Server) afterAdd(w http.ResponseWriter, r *http.Request, p store.Profile, use bool) {
+	s.App.KickRealtime() // 新订阅可能带来没登录主控的只读通道
 	if use || s.App.Settings.Get().Profile == "" {
 		if err := s.switchTo(r.Context(), p.ID); err != nil {
 			writeJSON(w, map[string]any{"profile": p, "error": err.Error()})
@@ -349,6 +398,7 @@ func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
 		})
 		_ = s.App.Apply(r.Context())
 	}
+	s.App.KickRealtime()
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -362,6 +412,7 @@ func (s *Server) updateProfile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"profile": p, "error": err.Error()})
 		return
 	}
+	s.App.KickRealtime() // 订阅 rev、只读凭证可能变了
 	st := s.App.Settings.Get()
 	if st.Enabled && st.Profile == id {
 		if err := s.App.Apply(ctx); err != nil {
@@ -418,7 +469,7 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.App.Update.Check(ctx, r.URL.Query().Get("refresh") == "1"))
 }
 
-// POST /api/update：下载新版安装包、交给飞牛应用中心升级；回包之后应用中心会重启 MeowX。
+// POST /api/update：下载新版安装包、交给飞牛应用中心升级；回包之后应用中心会重启 MeowX。Docker 版一律回不能一键更新的原因。
 // 关掉网页不打断下载（不跟请求的 context）
 func (s *Server) updateInstall(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
@@ -488,6 +539,8 @@ func (s *Server) panelLogin(w http.ResponseWriter, r *http.Request) {
 	} else if p != nil {
 		resp["imported"] = p
 	}
+	// 主控实时通道跟着账号走：登录后用登录态连
+	s.App.KickRealtime()
 	// 登录后顺手拉主控下发的 po0 列表、补报一次白名单（同 OpenWrt 版）
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -537,6 +590,13 @@ func (s *Server) panelProfile(w http.ResponseWriter, r *http.Request) {
 
 // 退出登录：删掉从这个主控导入的订阅（同客户端；在用的那份删掉后停内核）
 func (s *Server) panelLogout(w http.ResponseWriter, r *http.Request) {
+	// 这个主控推来的入口覆盖跟着账号清掉（先记下主控地址，退出后就读不到了）
+	var status struct {
+		Base string `json:"base"`
+	}
+	if out, err := s.App.Core.Panel(r.Context(), "status"); err == nil {
+		_ = json.Unmarshal(out, &status)
+	}
 	if _, err := s.App.Core.Panel(r.Context(), "logout"); err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
@@ -556,16 +616,66 @@ func (s *Server) panelLogout(w http.ResponseWriter, r *http.Request) {
 		})
 		_ = s.App.Apply(r.Context())
 	}
+	s.App.ClearRealtimeEntries(r.Context(), status.Base)
+	s.App.KickRealtime()
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-// POST /api/panel/po0 {"action":"status|enable|disable|fetch|add|remove","address","token","index"}
+// POST /api/internal/subscription-changed/{token}：内核的 hook（只认本机回环来源 + 控制服务启动时生成、交给内核的随机凭证）。
+//   - {"kind":"subscription_changed","key","rev","base"}（老内核不带 kind）：主控的订阅变了，马上回、后台重拉
+//   - {"kind":"entry_pin_released","panel","chainId","ip","name"?,"group"?,"reason","following","ips","at"}：
+//     管理员固定的入口被自动回退（miaomiaowuC/Design/entry-pick.md §2），记下来给网页提示
+func (s *Server) subscriptionChanged(w http.ResponseWriter, r *http.Request) {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() || !s.App.RealtimeHookTokenOK(r.PathValue("token")) {
+		writeErr(w, http.StatusForbidden, errors.New("forbidden"))
+		return
+	}
+	// 同一个地址收两种事件，按 kind 分（内核 2026-12 起带 kind；没有 kind 的旧正文 = 订阅变更）。
+	// 入口固定解除的正文没有 key，当成订阅变更会去重拉这个主控的全部订阅，所以必须先分
+	var body struct {
+		Kind string `json:"kind"`
+		// kind = subscription_changed
+		Key  string `json:"key"`
+		Rev  string `json:"rev"`
+		Base string `json:"base"`
+		// kind = entry_pin_released
+		app.EntryPinNotice
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	switch body.Kind {
+	case "", "subscription_changed":
+		go s.App.OnSubscriptionChanged(body.Base, body.Key, body.Rev)
+	case "entry_pin_released":
+		if body.ChainID == 0 || body.IP == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("要有 chainId 与 ip"))
+			return
+		}
+		body.EntryPinNotice.Seq = 0
+		s.App.OnEntryPinReleased(body.EntryPinNotice)
+	default:
+		// 以后新加的事件：老控制服务不认，忽略（别当成订阅变更）
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// POST /api/panel/po0 {"action":"status|enable|disable|fetch|add|note|remove|panel-set|panel-reset","address","token","index","note","key","slot","enabled"}
+// status 里每台 po0 带上一次上报的结果，自己添加的带备注（规格 miaomiaowuC/Design/po0-ggy-results.md）。
+// panel-set / panel-reset：主控登记的一台在本机修改 / 恢复（规格 miaomiaowuC/Design/po0-panel-override.md，只改本机上报、不回写主控）：
+// key 是 status 里 panel[].key；address / slot / enabled 没给（null）= 保持当前有效值（行上的开关只给 enabled），token 留空 = 不改，
+// slot 为 "" = 不带槽位
 func (s *Server) panelPo0(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Action  string `json:"action"`
-		Address string `json:"address"`
-		Token   string `json:"token"`
-		Index   int    `json:"index"`
+		Action  string  `json:"action"`
+		Address *string `json:"address"`
+		Token   string  `json:"token"`
+		Index   int     `json:"index"`
+		Note    string  `json:"note"`
+		Key     string  `json:"key"`
+		Slot    *string `json:"slot"`
+		Enabled *bool   `json:"enabled"`
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -574,33 +684,86 @@ func (s *Server) panelPo0(w http.ResponseWriter, r *http.Request) {
 	switch body.Action {
 	case "status", "enable", "disable", "fetch":
 	case "add":
-		args = append(args, body.Address, body.Token)
+		address := ""
+		if body.Address != nil {
+			address = *body.Address
+		}
+		args = append(args, address, body.Token)
+		if note := strings.TrimSpace(body.Note); note != "" {
+			args = append(args, note)
+		}
+	case "note":
+		args = append(args, strconv.Itoa(body.Index), strings.TrimSpace(body.Note))
 	case "remove":
 		args = append(args, strconv.Itoa(body.Index))
+	case "panel-set", "panel-reset":
+		if strings.TrimSpace(body.Key) == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("要有 key"))
+			return
+		}
+		args = append(args, body.Key)
+		if body.Action == "panel-set" {
+			args = append(args, po0PanelFields(body.Address, body.Token, body.Slot, body.Enabled)...)
+		}
 	default:
 		writeErr(w, http.StatusBadRequest, errors.New("未知操作"))
 		return
 	}
 	before := s.App.Settings.Get()
+	urls := s.App.Po0ReportURLs()
 	out, err := s.App.Core.Panel(r.Context(), args...)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	// po0 列表变了：直连规则跟着变，内核在跑就重载
-	if body.Action != "status" && before.Enabled {
+	// po0 列表变了：直连规则跟着变，内核在跑就重载（改备注不动列表；改主控登记的一台只在实际上报的地址变了时重载）
+	panelEdit := body.Action == "panel-set" || body.Action == "panel-reset"
+	if body.Action != "status" && body.Action != "note" && before.Enabled &&
+		(!panelEdit || !slices.Equal(urls, s.App.Po0ReportURLs())) {
 		_ = s.App.Apply(r.Context())
+	}
+	// 打开开关 / 添加之后在后台补报一次，界面过一会儿就有结果（同 OpenWrt 版）；改了主控登记的一台时内核说要报（report_now：
+	// 地址 / token / 槽位变了或重新启用）才报
+	var res struct {
+		ReportNow bool `json:"report_now"`
+	}
+	_ = json.Unmarshal(out, &res)
+	if body.Action == "enable" || body.Action == "add" || (panelEdit && res.ReportNow) {
+		s.App.ReportSoon()
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_, _ = w.Write(out)
 }
 
-// POST /api/panel/ggy {"action":"status|enable|disable|add|remove|report","token","index"}
+// panel po0 panel-set 的 名字=值 参数：没给的字段不传（内核保持当前有效值）；token 留空不传（= 不改）
+func po0PanelFields(address *string, token string, slot *string, enabled *bool) []string {
+	var out []string
+	if address != nil {
+		out = append(out, "address="+strings.TrimSpace(*address))
+	}
+	if t := strings.TrimSpace(token); t != "" {
+		out = append(out, "token="+t)
+	}
+	if slot != nil {
+		out = append(out, "slot="+strings.TrimSpace(*slot))
+	}
+	if enabled != nil {
+		if *enabled {
+			out = append(out, "enabled=1")
+		} else {
+			out = append(out, "enabled=0")
+		}
+	}
+	return out
+}
+
+// POST /api/panel/ggy {"action":"status|enable|disable|add|note|remove|report","token","index","note"}
 func (s *Server) panelGGY(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action string `json:"action"`
 		Token  string `json:"token"`
 		Index  int    `json:"index"`
+		Note   string `json:"note"`
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -610,6 +773,11 @@ func (s *Server) panelGGY(w http.ResponseWriter, r *http.Request) {
 	case "status", "enable", "disable", "report":
 	case "add":
 		args = append(args, body.Token)
+		if note := strings.TrimSpace(body.Note); note != "" {
+			args = append(args, note)
+		}
+	case "note":
+		args = append(args, strconv.Itoa(body.Index), strings.TrimSpace(body.Note))
 	case "remove":
 		args = append(args, strconv.Itoa(body.Index))
 	default:
@@ -655,6 +823,31 @@ func (s *Server) panelAkile(w http.ResponseWriter, r *http.Request) {
 	s.panelRun(w, r, args...)
 }
 
+// GET /api/node-extras[?force=1]：节点的三网回程奖牌与解锁检测结论（`meowx-core panel extras <运行配置>`），
+// 按运行配置里的节点名给出。没登录主控回空结果；结果缓存 10 分钟，运行配置 / 登录状态变了作废；失败时保留上次的结果并带 error
+func (s *Server) nodeExtras(w http.ResponseWriter, r *http.Request) {
+	paths := s.App.Core.Paths
+	cfg := paths.ConfigPath()
+	panelState := filepath.Join(paths.Panel, "panel.json")
+	_, err := os.Stat(panelState)
+	loggedIn := err == nil
+	key := ""
+	if loggedIn {
+		key = fileStamp(cfg) + "|" + fileStamp(panelState)
+	}
+	run := func(ctx context.Context) (json.RawMessage, error) { return s.App.Core.Panel(ctx, "extras", cfg) }
+	writeJSON(w, s.extras.Get(r.Context(), loggedIn, key, r.URL.Query().Get("force") == "1", run))
+}
+
+// 文件的「大小 + 修改时间」指纹（不存在 = 空）
+func fileStamp(path string) string {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return strconv.FormatInt(fi.Size(), 10) + "@" + strconv.FormatInt(fi.ModTime().UnixNano(), 10)
+}
+
 // ---------- 喵窝 ----------
 
 // GET /api/mesh：设置、状态、本机与其它设备，外加可开放的局域网网段候选
@@ -672,7 +865,10 @@ func (s *Server) meshSave(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &next) {
 		return
 	}
+	before := s.App.Mesh.DirectOn()
 	if _, err := s.App.Settings.Update(func(cur *store.Settings) error {
+		// 「白名单节点经喵窝连线」由 PUT /api/mesh/whitelist 单独改，表单里没有它
+		next.WhitelistOff = cur.Mesh.WhitelistOff
 		cur.Mesh = next
 		return nil
 	}); err != nil {
@@ -681,18 +877,91 @@ func (s *Server) meshSave(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if err := s.App.Mesh.Apply(ctx); err != nil {
+	err := s.App.Mesh.Apply(ctx)
+	// 白名单直连生效与否变了：重拉在用的本主控订阅 / 重新生成运行配置（入网失败时同样要摘掉喵窝版节点）
+	go s.App.MeshDirectChanged(context.Background(), before)
+	if err != nil {
 		writeJSON(w, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
 }
 
+// GET /api/mesh/panel：主控那边的喵窝信息（访问范围、设备上限、同网络的设备 / 站点、可经喵窝连接的服务器），
+// 加上「白名单节点经喵窝连线」的开关与生效情况。要向主控发请求：网页只在打开页面、应用完时取
+func (s *Server) meshPanel(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	writeJSON(w, map[string]any{
+		"view":             s.App.Mesh.PanelView(ctx),
+		"whitelist_direct": !s.App.Settings.Get().Mesh.WhitelistOff,
+		"direct":           s.App.Mesh.DirectOn(),
+	})
+}
+
+// PUT /api/mesh/whitelist {"on": true|false}：「白名单节点经喵窝连线」开关（缺省开）。生效与否变了在后台重拉订阅 / 重新生成运行配置
+func (s *Server) meshWhitelist(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		On bool `json:"on"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	before := s.App.Mesh.DirectOn()
+	if _, err := s.App.Settings.Update(func(cur *store.Settings) error {
+		cur.Mesh.WhitelistOff = !body.On
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	go s.App.MeshDirectChanged(context.Background(), before)
+	writeJSON(w, map[string]any{"ok": true, "direct": s.App.Mesh.DirectOn()})
+}
+
 // POST /api/mesh/leave：从主控删掉这台设备、撤掉网段、关开关
 func (s *Server) meshLeave(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	writeJSON(w, map[string]any{"ok": true, "warning": s.App.Mesh.Leave(ctx)})
+	before := s.App.Mesh.DirectOn()
+	warning := s.App.Mesh.Leave(ctx)
+	go s.App.MeshDirectChanged(context.Background(), before)
+	writeJSON(w, map[string]any{"ok": true, "warning": warning})
+}
+
+// GET /api/mesh/relay：设备中继一节（本机编号、主控里这台的中继配置与状态、本机中继、版本、上次对账）
+func (s *Server) meshRelay(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	writeJSON(w, s.App.Mesh.RelayView(ctx))
+}
+
+// PUT /api/mesh/relay {enabled, port, static_endpoints, ddns_host, share}：存到主控（以主控为准），之后在后台对账
+func (s *Server) meshRelaySave(w http.ResponseWriter, r *http.Request) {
+	var cfg mesh.RelayConfig
+	if !readJSON(w, r, &cfg) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	res, err := s.App.Mesh.SaveRelay(ctx, cfg)
+	if err != nil {
+		writeJSON(w, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, res)
+}
+
+// GET /api/mesh/paths：主控汇总的路径（本机为一端）+ 上次对账；网页看得见时每 15 秒一次
+func (s *Server) meshPaths(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	writeJSON(w, s.App.Mesh.Paths(ctx))
+}
+
+// GET /api/mesh/netcheck：NAT 情况（tailscale netcheck，只在打开中继一节时调）
+func (s *Server) meshNetcheck(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.App.Mesh.Netcheck(r.Context()))
 }
 
 // ---------- 内核的 REST API（节点、连接、日志，WebSocket 也转） ----------
@@ -738,4 +1007,111 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+}
+
+// ---------- 网络测速记录（测速本身经 /api/core/meowx/speedtest 走内核） ----------
+
+func (s *Server) speedHistory(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{"records": s.App.Speed.List()})
+}
+
+// POST /api/speedtest/history {记录}：网页测完 / 失败时记一条，回全部记录
+func (s *Server) speedHistoryAdd(w http.ResponseWriter, r *http.Request) {
+	var record json.RawMessage
+	if !readJSON(w, r, &record) {
+		return
+	}
+	list, err := s.App.Speed.Add(record)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, map[string]any{"records": list})
+}
+
+// PATCH /api/speedtest/history/{id} {"board": {…} | null}：上传 / 删除之后把这条记录的测速榜状态写回，回全部记录
+func (s *Server) speedHistoryBoard(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Board json.RawMessage `json:"board"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	list, err := s.App.Speed.SetBoard(r.PathValue("id"), body.Board)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, map[string]any{"records": list})
+}
+
+// ---------- 测速榜（规格 miaomiaowuC/Design/speedtest-board.md §6；上传本身经 /api/core/meowx/speedtest/board 走内核） ----------
+
+func writeSpeedBoard(w http.ResponseWriter, st store.SpeedBoardState, err error) {
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, map[string]any{"asked": st.Upload != nil, "upload": st.Upload != nil && *st.Upload, "install_id": st.InstallID})
+}
+
+// GET /api/speedtest/board：{asked, upload, install_id}
+func (s *Server) speedBoard(w http.ResponseWriter, r *http.Request) {
+	st, err := s.App.Board.Get()
+	writeSpeedBoard(w, st, err)
+}
+
+// PUT /api/speedtest/board {"upload": bool}
+func (s *Server) speedBoardSet(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Upload bool `json:"upload"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	st, err := s.App.Board.SetUpload(body.Upload)
+	writeSpeedBoard(w, st, err)
+}
+
+// POST /api/speedtest/board/reset：换一个 install_id
+func (s *Server) speedBoardReset(w http.ResponseWriter, r *http.Request) {
+	st, err := s.App.Board.Reset()
+	writeSpeedBoard(w, st, err)
+}
+
+var payloadHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// POST /api/speedtest/grant {"payload_hash"}：登录了主控账户时经 meowx-core 向主控要一张绑定上传正文 sha256 的一次性凭证。
+// 回 {"grant": "…"}；没登录、内核旧、主控不给都回 {"grant": ""}，网页就匿名传
+func (s *Server) speedGrant(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PayloadHash string `json:"payload_hash"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if !payloadHashPattern.MatchString(body.PayloadHash) {
+		writeErr(w, http.StatusBadRequest, errors.New("payload_hash 无效"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	grant := ""
+	if out, err := s.App.Core.Panel(ctx, "speedtest-grant", body.PayloadHash); err == nil {
+		var res struct {
+			Grant string `json:"grant"`
+		}
+		if json.Unmarshal(out, &res) == nil {
+			grant = res.Grant
+		}
+	}
+	writeJSON(w, map[string]any{"grant": grant})
+}
+
+func (s *Server) speedHistoryClear(w http.ResponseWriter, r *http.Request) {
+	if err := s.App.Speed.Clear(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }

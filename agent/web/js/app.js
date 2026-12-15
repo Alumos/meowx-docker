@@ -6,22 +6,27 @@ import { Button, Toasts, StatusPill, Logo } from './ui.js';
 import { Overview } from './pages/overview.js';
 import { Profiles } from './pages/profiles.js';
 import { Nodes } from './pages/nodes.js';
+import { SpeedTest } from './pages/speedtest.js';
 import { Mixin } from './pages/mixin.js';
 import { ProxyPage } from './pages/proxy.js';
 import { Mesh } from './pages/mesh.js';
 import { Connections } from './pages/connections.js';
+import { LocalRules } from './pages/localrules.js';
 import { Logs } from './pages/logs.js';
 import { Extras } from './pages/extras.js';
 import { SettingsPage } from './pages/settings.js';
+import { EntryPinAlert } from './pages/entrypick.js';
 
 const pages = [
     { id: 'overview', title: '概览', Page: Overview },
     { id: 'profiles', title: '订阅', Page: Profiles },
     { id: 'nodes', title: '节点', Page: Nodes },
+    { id: 'speedtest', title: '测速', Page: SpeedTest },
     { id: 'mixin', title: '混入设置', Page: Mixin },
     { id: 'proxy', title: '透明代理', Page: ProxyPage },
     { id: 'mesh', title: '喵窝', Page: Mesh },
     { id: 'connections', title: '连接', Page: Connections },
+    { id: 'localrules', title: '本地规则', Page: LocalRules },
     { id: 'logs', title: '日志', Page: Logs },
     { id: 'extras', title: '辅助功能', Page: Extras },
     { id: 'settings', title: '设置', Page: SettingsPage },
@@ -204,7 +209,7 @@ function App() {
             <${Logo} />
             <div>
                 <div class="top__title">MeowX</div>
-                <div class="top__sub">飞牛 NAS 版${store.status.version ? ' · ' + store.status.version : ''}${store.release?.has_update
+                <div class="top__sub">${store.status.edition || '飞牛 NAS 版'}${store.status.version ? ' · ' + store.status.version : ''}${store.release?.has_update
             && html` · <a href="#settings">有新版本 ${store.release.latest}</a>`}</div>
             </div>
             <div class="top__status"><${StatusPill} status=${store.status} /></div>
@@ -219,6 +224,7 @@ function App() {
             <${p.Page} active=${p.id == current} go=${pick} />
         </main>`)}
     </div>
+    <${EntryPinAlert} go=${pick} />
     <${Toasts} />`;
 }
 

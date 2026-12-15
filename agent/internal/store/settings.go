@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/mmwx-group/meowx-fnos/agent/internal/localrules"
 )
 
 // Settings 是 NAS 版的全部设置，字段与缺省值照 OpenWrt 版的 /etc/config/meowx（meowx.conf）精简而来。
@@ -15,6 +17,11 @@ type Settings struct {
 	Profile         string `json:"profile"`           // 当前订阅档 ID
 	AutoUpdateHours int    `json:"auto_update_hours"` // 订阅自动更新间隔，0 = 不自动
 	TestProfile     bool   `json:"test_profile"`      // 启用新配置前先让内核试读一遍（坏配置不换上去）
+	TestURL         string `json:"test_url"`          // 节点页手动测延迟的地址；空 = 跟随订阅（见 NormalizeTestURL）
+
+	// 本地规则（规格 miaomiaowuC/Design/local-rules.md）：连接页「选去向」与「本地规则」页写的，顺序 = 匹配顺序、新加的在最前。
+	// 只由 /api/local-rules 那组接口改（PUT /api/settings 整份替换时保留原值）；老的 settings.json 没有这个键 = 空
+	LocalRules []localrules.Rule `json:"local_rules,omitempty"`
 
 	Mixin Mixin `json:"mixin"`
 	Proxy Proxy `json:"proxy"`
@@ -119,11 +126,13 @@ type Proxy struct {
 	DNSHijack      bool     `json:"dns_hijack"`
 	IPv6           bool     `json:"ipv6"`
 	BypassChinaIP  bool     `json:"bypass_china_ip"`
-	ReservedIP     []string `json:"reserved_ip"`
-	ReservedIP6    []string `json:"reserved_ip6"`
-	ProxyTCPPorts  string   `json:"proxy_tcp_ports"`
-	ProxyUDPPorts  string   `json:"proxy_udp_ports"`
-	KeepMinutes    int      `json:"keep_minutes"` // 安全阀：开启后几分钟内没确认就自动撤掉
+	// 绕过节点服务器地址（同 OpenWrt 版，缺省开）：订阅里各节点的服务器地址不进透明代理（设备自己也开着代理客户端时不被再代理一层）
+	BypassProxyServer bool     `json:"bypass_proxy_server"`
+	ReservedIP        []string `json:"reserved_ip"`
+	ReservedIP6       []string `json:"reserved_ip6"`
+	ProxyTCPPorts     string   `json:"proxy_tcp_ports"`
+	ProxyUDPPorts     string   `json:"proxy_udp_ports"`
+	KeepMinutes       int      `json:"keep_minutes"` // 安全阀：开启后几分钟内没确认就自动撤掉
 }
 
 // Mesh：喵窝（同 OpenWrt 版的 mesh 段）
@@ -133,6 +142,9 @@ type Mesh struct {
 	HostAccess bool     `json:"host_access"` // 喵窝里的设备能不能访问 NAS 本身
 	Networks   []string `json:"networks"`    // 要开放的局域网网段
 	Hostname   string   `json:"hostname"`
+	// 「白名单节点经喵窝连线」关掉了（规格 miaomiaowuC/Design/meshnet-whitelist-direct.md §B1）。缺省开，所以存的是「关」：
+	// 老的 settings.json、网页喵窝表单整份 PUT 时没有这个键都算开着。由 PUT /api/mesh/whitelist 单独改，保存喵窝表单时保留原值
+	WhitelistOff bool `json:"whitelist_direct_off,omitempty"`
 }
 
 // Web：管理界面
@@ -186,6 +198,8 @@ func Defaults() Settings {
 			HostProxy: true,
 			DNSHijack: true,
 			IPv6:      false,
+			// 老的 settings.json 里没有这个键：先铺缺省值再解，升级上来也是开着（同 OpenWrt 版 uci-defaults 补成 1）
+			BypassProxyServer: true,
 			ReservedIP: []string{
 				"0.0.0.0/8", "10.0.0.0/8", "127.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16",
 				"172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4",

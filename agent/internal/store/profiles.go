@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mmwx-group/meowx-fnos/agent/internal/platform"
 	"gopkg.in/yaml.v3"
 )
 
@@ -37,6 +38,20 @@ type Profile struct {
 	Total          int64  `json:"total,omitempty"`
 	Expire         int64  `json:"expire,omitempty"`
 	Error          string `json:"error,omitempty"` // 上次更新失败的原因（旧副本保留）
+
+	// 主控给官方客户端的订阅键、内容指纹、实时通道地址与只读凭证（应答头 mmwx-sub-key / mmwx-sub-rev / mmwx-realtime-url /
+	// mmwx-realtime，规格 miaomiaowuC/Design/entry-realtime.md §2.3 / §3.2）。每次下载按应答头存，没有就清空（别家机场、旧主控）
+	SubKey      string `json:"sub_key,omitempty"`
+	SubRev      string `json:"sub_rev,omitempty"`
+	RealtimeURL string `json:"realtime_url,omitempty"`
+	Realtime    string `json:"realtime,omitempty"`
+}
+
+type pushRefreshKey struct{}
+
+// WithPushRefresh：主控推订阅变更触发的重拉。下载时带请求头 mmwx-refresh: push，主控据此不发「订阅已拉取」通知、短链限速不计数
+func WithPushRefresh(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pushRefreshKey{}, true)
 }
 
 // ProfileStore：/data/profiles/index.json + <id>.yaml
@@ -52,6 +67,8 @@ type ProfileStore struct {
 	Client *http.Client
 	// 新内容换上去之前的检查（内核试读），nil = 只做基本检查
 	Validate func(ctx context.Context, yamlData []byte) error
+	// 拉这份订阅时 X-MeowX-Mesh 头的值（"on" / "off"；空 = 不带，别家机场的订阅），见 MeshHeaderValue。nil = 一律不带
+	MeshHeader func(p Profile) string
 }
 
 func OpenProfiles(dir string) (*ProfileStore, error) {
@@ -210,17 +227,23 @@ func (s *ProfileStore) userAgent(p Profile) string {
 		return p.UserAgent
 	}
 	// 同客户端：mihomo/1.19.0 打头（主控与机场按它给完整的 Clash YAML），MeowX/<版本> (<系统>) 是官方客户端标记
-	return fmt.Sprintf("mihomo/1.19.0 MeowX/%s (fnOS)", s.Version)
+	return fmt.Sprintf("mihomo/1.19.0 MeowX/%s (%s)", s.Version, platform.Current().UAOS) // 飞牛版 (fnOS)
 }
 
 var userinfoRe = regexp.MustCompile(`(?i)(upload|download|total|expire)=(\d+)`)
 
-func (s *ProfileStore) fetch(ctx context.Context, url, ua string) ([]byte, http.Header, error) {
+func (s *ProfileStore) fetch(ctx context.Context, url, ua, mesh string) ([]byte, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	req.Header.Set("User-Agent", ua)
+	if push, _ := ctx.Value(pushRefreshKey{}).(bool); push {
+		req.Header.Set("mmwx-refresh", "push")
+	}
+	if mesh != "" {
+		req.Header.Set("X-MeowX-Mesh", mesh)
+	}
 	resp, err := s.Client.Do(req)
 	if err != nil {
 		return nil, nil, err
@@ -233,18 +256,34 @@ func (s *ProfileStore) fetch(ctx context.Context, url, ua string) ([]byte, http.
 	return body, resp.Header, err
 }
 
+// fallbackUserAgent：订阅用官方 UA 拿到的不是 Clash 配置时再试一次的 UA。不少机场面板只认 UA 里带 clash 的客户端，
+// 认不出就回节点链接列表（V2Ray / Shadowrocket 格式）；FlClash 等客户端的 UA 里带 clash，所以同一个订阅在它们那里能导入
+const fallbackUserAgent = "clash.meta"
+
 func (s *ProfileStore) download(ctx context.Context, p *Profile) error {
 	ua := s.userAgent(*p)
-	body, header, err := s.fetch(ctx, p.URL, ua)
+	// 登录的主控（含它的订阅域名）的订阅：告诉主控白名单直连生效没有，on 时主控给喵窝版节点（规格 meshnet-whitelist-direct.md §B2）
+	mesh := ""
+	if s.MeshHeader != nil {
+		mesh = s.MeshHeader(*p)
+	}
+	body, header, err := s.fetch(ctx, p.URL, ua, mesh)
 	if err != nil {
 		return fmt.Errorf("下载失败：%w", err)
+	}
+	// 用的是缺省（官方）UA、拿到的又不是 Clash 配置：换 clash.meta 再拉一次，拿到 Clash 配置就用它。
+	// 主控订阅认得官方 UA，第一次就是 Clash 配置，不受影响；用户自己填了 UA 的照填的来，不替他换
+	if clashShape(body) != nil && (p.UserAgent == "" || p.UserAgent == "meowx") {
+		if b2, h2, err2 := s.fetch(ctx, p.URL, fallbackUserAgent, mesh); err2 == nil && clashShape(b2) == nil {
+			body, header = b2, h2
+		}
 	}
 	if err := s.check(ctx, body); err != nil {
 		return err
 	}
 	info := header.Get("Subscription-Userinfo")
 	if p.InfoURL != "" {
-		if _, h, err := s.fetch(ctx, p.InfoURL, ua); err == nil && h.Get("Subscription-Userinfo") != "" {
+		if _, h, err := s.fetch(ctx, p.InfoURL, ua, ""); err == nil && h.Get("Subscription-Userinfo") != "" {
 			info = h.Get("Subscription-Userinfo")
 		}
 	}
@@ -283,22 +322,59 @@ func (s *ProfileStore) download(ctx context.Context, p *Profile) error {
 	if n, err := strconv.Atoi(strings.TrimSpace(header.Get("Profile-Update-Interval"))); err == nil {
 		p.UpdateInterval = n
 	}
+	p.SubKey = strings.TrimSpace(header.Get("Mmwx-Sub-Key"))
+	p.SubRev = strings.TrimSpace(header.Get("Mmwx-Sub-Rev"))
+	p.RealtimeURL = strings.TrimSpace(header.Get("Mmwx-Realtime-Url"))
+	p.Realtime = strings.TrimSpace(header.Get("Mmwx-Realtime"))
 	p.UpdatedAt = time.Now().Unix()
 	p.Error = ""
 	return nil
 }
 
 // check：proxies 是非空列表，或 proxy-providers 是非空映射（同 OpenWrt 版）；再交给内核试读
-func (s *ProfileStore) check(ctx context.Context, data []byte) error {
+// clashShape：proxies 是非空列表，或 proxy-providers 是非空映射（同 OpenWrt 版）
+func clashShape(data []byte) error {
 	var doc struct {
 		Proxies   []any          `yaml:"proxies"`
 		Providers map[string]any `yaml:"proxy-providers"`
 	}
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return errors.New("不是 Clash 的 YAML 配置")
-	}
-	if len(doc.Proxies) == 0 && len(doc.Providers) == 0 {
+	if err := yaml.Unmarshal(data, &doc); err != nil || (len(doc.Proxies) == 0 && len(doc.Providers) == 0) {
+		if looksLikeLinkList(data) {
+			return errors.New("订阅返回的是节点链接（V2Ray / Shadowrocket 格式），不是 Clash 配置：机场没认出客户端，" +
+				"可以在这个订阅的 User-Agent 里填机场支持的客户端（如 clash-verge、ClashMetaForAndroid）再试")
+		}
+		if err != nil {
+			return errors.New("不是 Clash 的 YAML 配置")
+		}
 		return errors.New("配置里没有节点（proxies / proxy-providers 都是空的）")
+	}
+	return nil
+}
+
+var linkSchemes = []string{"vmess://", "vless://", "ss://", "ssr://", "trojan://", "hysteria2://", "hy2://", "hysteria://", "tuic://", "anytls://", "wireguard://", "socks://", "snell://"}
+
+// looksLikeLinkList：内容是节点分享链接列表，或者整段 base64 解出来是（机场给不认识的客户端的通用格式）
+func looksLikeLinkList(data []byte) bool {
+	text := strings.TrimSpace(string(data))
+	if dec, err := base64.StdEncoding.DecodeString(text); err == nil {
+		text = string(dec)
+	} else if dec, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(text, "=")); err == nil {
+		text = string(dec)
+	}
+	for _, line := range strings.SplitN(text, "\n", 8) {
+		line = strings.ToLower(strings.TrimSpace(line))
+		for _, scheme := range linkSchemes {
+			if strings.HasPrefix(line, scheme) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *ProfileStore) check(ctx context.Context, data []byte) error {
+	if err := clashShape(data); err != nil {
+		return err
 	}
 	if s.Validate != nil {
 		if err := s.Validate(ctx, data); err != nil {
