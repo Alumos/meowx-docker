@@ -1400,9 +1400,28 @@ code,
     white-space: nowrap;
 }
 
+/* 代理组卡片按宽度多列（同 zashboard），窄屏一列；展开的组跨满整行（dense：展开的组挪到下一行后，后面的组补上它留下的空位） */
+.groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
+    grid-auto-flow: row dense;
+    gap: 12px 14px;
+    align-items: start;
+    margin-bottom: 16px;
+}
+
+.groups > .card.group {
+    min-width: 0;
+    margin: 0;
+}
+
+.groups > .card.group.is-open {
+    grid-column: 1 / -1;
+}
+
 .nodes {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
     gap: 8px;
     margin-top: 14px;
 }
@@ -1446,6 +1465,636 @@ code,
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
+}
+
+/* 节点名 + 主控指定入口的分叉小标（有入口覆盖的节点才有）。入口 IP 不直接写在格子里：悬停看 title，点一下在格子里展开一行 */
+.node__head {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+}
+
+.node__head .node__name {
+    flex: 1;
+    min-width: 0;
+}
+
+.entry-mark {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    margin: -2px -4px -2px 0;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--rose);
+    cursor: pointer;
+}
+
+.entry-mark:hover,
+.entry-mark.is-open {
+    background: var(--elev);
+}
+
+/* 组头「当前：xxx」那一行里的小标：只有 title，不可点（外面整行是展开 / 收起的按钮） */
+.entry-mark.is-inline {
+    width: auto;
+    height: auto;
+    margin: 0 0 0 4px;
+    vertical-align: -2px;
+    cursor: inherit;
+}
+
+.entry-mark.is-inline:hover {
+    background: transparent;
+}
+
+/* 这台 NAS 固定了这条转发链的入口（管理员自选）：小标换成图钉、垫一块淡粉 */
+.entry-mark.is-pinned {
+    background: var(--soft);
+}
+
+.entry-mark.is-inline.is-pinned {
+    padding: 1px 3px;
+    border-radius: 6px;
+}
+
+/* 喵窝白名单直连的节点：节点名后面的小标 */
+.mesh-badge {
+    flex: none;
+    padding: 0 7px;
+    font-size: 11px;
+}
+
+/* 回程 + 解锁合成的信息按钮（无底星芒，颜色取两者里好的一档：金 = 金牌回程或全部解锁、绿 = 部分解锁、灰 = 只有银牌 / 一个都没解锁），
+   点开看气泡；气泡里「回程」一段头行是五角星（金 / 银），「解锁」一段是锁（同一套金 / 绿 / 灰，没有解锁是闭锁） */
+.xmarks {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    margin: -2px -2px -2px 0;
+}
+
+.xmarks.is-inline {
+    margin: 0 0 0 4px;
+    vertical-align: -3px;
+}
+
+.xmark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
+    transition: background-color var(--press) ease-out;
+}
+
+.xmarks.is-inline .xmark {
+    width: 18px;
+    height: 18px;
+}
+
+.xmark:hover,
+.xmark.is-open {
+    background: var(--elev);
+}
+
+.xmarks.is-inline .xmark:hover,
+.xmarks.is-inline .xmark.is-open {
+    background: var(--elev2);
+}
+
+.xmark.is-gold,
+.xmark.is-full {
+    color: #D99E26;
+}
+
+.xmark.is-silver {
+    color: #9EA3AD;
+}
+
+.xmark.is-green,
+.xmark.is-partial {
+    color: #33A85C;
+}
+
+.xmark.is-gray,
+.xmark.is-none {
+    color: #8F949E;
+}
+
+/* 气泡：整页一个，挂在节点页根上按小标位置摆；样式同 po0 槽位气泡 */
+.nodes-page {
+    position: relative;
+}
+
+.xpop {
+    position: absolute;
+    z-index: 40;
+    width: 260px;
+    max-width: 100%;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: var(--elev);
+    border: 1px solid var(--stroke);
+    box-shadow: 0 12px 32px var(--shadow);
+    text-align: left;
+    transform-origin: top left;
+    animation: pop .22s var(--soft-spring);
+}
+
+.xpop.is-wide {
+    width: 300px;
+}
+
+.xpop.is-above {
+    transform-origin: bottom left;
+}
+
+.xpop__title {
+    margin-bottom: 8px;
+    font-size: 14px;
+    font-weight: 750;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 信息按钮气泡里的「回程」「解锁」两段：段头是小标题（不重复节点名），两段之间一条分隔线 */
+.xpop__sec + .xpop__sec {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--stroke);
+}
+
+.xpop__sec .xpop__name {
+    font-size: 13px;
+    font-weight: 700;
+}
+
+/* 两段都有时解锁列表矮一点，整个气泡（约 480px）在屏幕上下大多放得下 */
+.xpop__sec + .xpop__sec .xpop__scroll {
+    max-height: min(220px, 32vh);
+}
+
+.xpop__head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.xpop__head .xmark {
+    cursor: default;
+    background: transparent;
+}
+
+.xpop__name {
+    flex: 1;
+    min-width: 0;
+    font-size: 14px;
+    font-weight: 750;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.xpop__tag {
+    flex: none;
+    color: var(--t2);
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.xpop__tag.is-gold {
+    color: #C08516;
+}
+
+.xpop__empty {
+    margin: 10px 0 0;
+    color: var(--t2);
+    font-size: 12.5px;
+}
+
+.xpop__rows {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.xpop__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    padding: 0 10px;
+    border-radius: 10px;
+    background: var(--elev2);
+    font-size: 12.5px;
+}
+
+.xpop__carrier {
+    flex: none;
+    width: 30px;
+    font-weight: 700;
+}
+
+.xpop__route {
+    min-width: 0;
+    font-family: var(--mono);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.xpop__route.is-gold {
+    color: #C08516;
+}
+
+.xpop__route.is-none {
+    color: var(--t2);
+}
+
+.xpop__region {
+    flex: 1;
+    min-width: 0;
+    color: var(--t2);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.xpop__good {
+    flex: none;
+    margin-left: auto;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: rgba(217, 158, 38, .16);
+    color: #C08516;
+    font-size: 11px;
+    font-weight: 750;
+    line-height: 18px;
+}
+
+@media (prefers-color-scheme: dark) {
+    .xpop__tag.is-gold,
+    .xpop__route.is-gold,
+    .xpop__good {
+        color: #E8B54E;
+    }
+}
+
+.xpop__scroll {
+    max-height: min(340px, 55vh);
+    margin: 0 -6px;
+    padding: 0 6px;
+    overflow-y: auto;
+}
+
+.xpop__cat {
+    margin-top: 10px;
+}
+
+.xpop__cat-head {
+    display: flex;
+    justify-content: space-between;
+    padding: 0 2px;
+    color: var(--t2);
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.xpop__cat .xpop__rows {
+    margin-top: 4px;
+}
+
+.xpop__count {
+    font-variant-numeric: tabular-nums;
+}
+
+.xpop__service {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.xpop__status {
+    flex: none;
+    max-width: 55%;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 650;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.xpop__status.is-good {
+    color: var(--good);
+}
+
+.xpop__status.is-mid {
+    color: var(--mid);
+}
+
+.xpop__status.is-bad {
+    color: var(--slow);
+}
+
+.xpop__status.is-muted,
+.xpop__status.is-info {
+    color: var(--t2);
+}
+
+.xpop__foot {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--stroke);
+    color: var(--t2);
+    font-size: 11.5px;
+}
+
+/* 工具栏「节点小标」下拉：解锁 / 回程 / 转发链入口三个开关 */
+.badgeprefs {
+    position: relative;
+}
+
+.badgeprefs > .btn.is-open {
+    background: var(--elev);
+}
+
+.badgeprefs__menu {
+    position: absolute;
+    z-index: 41;
+    top: calc(100% + 6px);
+    right: 0;
+    width: 230px;
+    padding: 8px 12px 10px;
+    border-radius: 16px;
+    background: var(--elev);
+    border: 1px solid var(--stroke);
+    box-shadow: 0 12px 32px var(--shadow);
+    transform-origin: top right;
+    animation: pop .22s var(--soft-spring);
+}
+
+.badgeprefs__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 38px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.badgeprefs__hint {
+    margin: 4px 0 0;
+    color: var(--t2);
+    font-size: 11.5px;
+    line-height: 1.45;
+}
+
+/* 选转发链入口的气泡（管理员）：头行 + 一行小字 + 单选列表 + 说明 + 按钮 */
+.xpop.is-entry {
+    width: 360px;
+    padding: 14px;
+}
+
+.epick__icon {
+    flex: none;
+    display: inline-flex;
+    color: var(--rose);
+}
+
+.epick__admin {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--elev2);
+    color: var(--strong);
+    font-size: 11px;
+    font-weight: 650;
+}
+
+.epick__sub {
+    margin-top: 3px;
+    color: var(--t2);
+    font-size: 12px;
+}
+
+.epick__list {
+    display: flex;
+    flex-direction: column;
+    margin-top: 10px;
+    border-radius: var(--r-cell);
+    background: var(--elev2);
+    overflow: hidden;
+}
+
+.epick__row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 52px;
+    padding: 9px 12px;
+    border: 0;
+    border-top: 1px solid var(--stroke);
+    background: transparent;
+    color: var(--t1);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--toggle) ease-out;
+}
+
+.epick__row:first-child {
+    border-top: 0;
+}
+
+.epick__row:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--soft) 55%, transparent);
+}
+
+.epick__row.is-on {
+    background: var(--soft);
+}
+
+.epick__row:disabled {
+    cursor: default;
+}
+
+.epick__row.is-down {
+    opacity: .55;
+}
+
+.epick__radio {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border: 2px solid color-mix(in srgb, var(--t2) 60%, transparent);
+    border-radius: 50%;
+}
+
+.epick__radio::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: transparent;
+    transition: background-color var(--toggle) ease-out;
+}
+
+.epick__row.is-on .epick__radio {
+    border-color: var(--rose);
+}
+
+.epick__row.is-on .epick__radio::after {
+    background: var(--rose);
+}
+
+.epick__main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.epick__line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.epick__name {
+    min-width: 0;
+    font-size: 13.5px;
+    font-weight: 650;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.epick__inuse {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--soft);
+    color: var(--rose);
+    font-size: 10.5px;
+    font-weight: 650;
+}
+
+.epick__row.is-on .epick__inuse {
+    background: var(--elev);
+}
+
+.epick__desc {
+    color: var(--t2);
+    font-size: 11.5px;
+    line-height: 1.4;
+}
+
+.epick__ip {
+    color: var(--t2);
+    font-family: var(--mono);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+
+.epick__lat {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    max-width: 46%;
+    text-align: right;
+}
+
+.epick__total {
+    font-size: 13px;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+}
+
+.epick__split {
+    color: var(--t2);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.epick__lat.is-good .epick__total {
+    color: var(--good);
+}
+
+.epick__lat.is-mid .epick__total {
+    color: var(--mid);
+}
+
+.epick__lat.is-bad .epick__total,
+.epick__lat.is-unhealthy .epick__total {
+    color: var(--slow);
+}
+
+.epick__lat.is-pending .epick__total {
+    color: var(--t2);
+}
+
+.epick__note {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    margin-top: 10px;
+    color: var(--t2);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.epick__note svg {
+    flex: none;
+    margin-top: 2px;
+}
+
+.epick__actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.epick__actions .btn {
+    flex: 1;
+}
+
+.node__entry {
+    color: var(--t2);
+    font-size: 11.5px;
+    line-height: 1.4;
     overflow-wrap: anywhere;
 }
 
@@ -1516,6 +2165,23 @@ code,
 .toolbar .input {
     flex: 1;
     min-width: 180px;
+}
+
+/* 节点页：测速地址 */
+.inline.testurl {
+    margin-top: 0;
+    align-items: center;
+    min-width: 0;
+}
+
+.testurl > .muted {
+    white-space: nowrap;
+}
+
+.testurl .select {
+    max-width: 240px;
+    height: 32px;
+    text-overflow: ellipsis;
 }
 
 .stats {
@@ -1957,4 +2623,686 @@ code,
 
 .item__meta.error-text {
     color: var(--slow);
+}
+
+.warn-text,
+.item__meta.warn-text {
+    color: var(--mid);
+}
+
+/* ---------- 网络测速 ---------- */
+
+.speed {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 16px;
+    align-items: stretch;
+}
+
+.speed__left,
+.speed__right {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.speed__left > .btn {
+    width: 100%;
+    min-height: 50px;
+    font-size: 16px;
+    margin-bottom: 16px;
+}
+
+.speed__dial,
+.speed__panel {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+}
+
+.speed-node {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.speed-node__label,
+.speed__label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--t2);
+    white-space: nowrap;
+}
+
+.speed__label {
+    margin: 4px 0 8px;
+}
+
+.speed__label + .seg {
+    margin-bottom: 12px;
+}
+
+.speed-node .select {
+    flex: 1;
+    min-width: 0;
+}
+
+.speed-gauge {
+    width: 100%;
+    max-width: 340px;
+    max-height: 300px;
+    margin: 8px auto 0;
+    flex: 1;
+}
+
+.speed-gauge__track,
+.speed-gauge__fill {
+    fill: none;
+    stroke-width: 18;
+    stroke-linecap: round;
+}
+
+.speed-gauge__track {
+    stroke: var(--elev2);
+}
+
+.speed-gauge__fill.is-down {
+    stroke: #8B6CC9;
+}
+
+.speed-gauge__fill.is-up {
+    stroke: var(--rose);
+}
+
+.speed-gauge text {
+    text-anchor: middle;
+    dominant-baseline: middle;
+    fill: var(--t2);
+}
+
+.speed-gauge__tick {
+    font-size: 13px;
+}
+
+.speed-gauge__num {
+    font-size: 52px;
+    font-weight: 800;
+    fill: var(--t1) !important;
+    font-variant-numeric: tabular-nums;
+}
+
+.speed-gauge__unit {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.speed-gauge__phase {
+    font-size: 15px;
+    font-weight: 700;
+    fill: var(--t1) !important;
+}
+
+.speed__exit {
+    text-align: center;
+    font-size: 12px;
+    color: var(--t2);
+}
+
+.speed-tiles {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.speed-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 12px 6px;
+    border-radius: var(--r-cell);
+    background: var(--elev2);
+    min-width: 0;
+}
+
+.speed-tile__label,
+.speed-tile__peak {
+    font-size: 12px;
+    color: var(--t2);
+}
+
+.speed-tile__value {
+    font-size: 22px;
+    font-weight: 800;
+    color: var(--t1);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.speed-tile__value small {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--t2);
+}
+
+.speed-tile.is-down .speed-tile__value {
+    color: #7A58BF;
+}
+
+.speed-tile.is-up .speed-tile__value {
+    color: var(--rose);
+}
+
+.speed-chart {
+    position: relative;
+    flex: 1;
+    min-height: 140px;
+    margin: 14px 0 8px;
+    border-bottom: 1px solid var(--stroke);
+}
+
+.speed-chart svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+.speed-chart polyline {
+    fill: none;
+    stroke-width: 2.5;
+    vector-effect: non-scaling-stroke;
+    stroke-linejoin: round;
+}
+
+.speed-chart__down {
+    stroke: #8B6CC9;
+}
+
+.speed-chart__up {
+    stroke: var(--rose);
+}
+
+.speed-chart__max {
+    position: absolute;
+    top: 0;
+    left: 0;
+    font-size: 11px;
+    color: var(--t2);
+}
+
+.speed-chart.is-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    color: var(--t2);
+    font-size: 12px;
+    text-align: center;
+}
+
+.speed-chart.is-empty b {
+    color: var(--t1);
+    font-size: 14px;
+}
+
+.speed__info {
+    min-height: 18px;
+    font-size: 12px;
+    color: var(--t2);
+    text-align: center;
+}
+
+.speed__settings .hint {
+    margin: 4px 0 0;
+}
+
+@media (prefers-color-scheme: dark) {
+    .speed-gauge__fill.is-down,
+    .speed-chart__down {
+        stroke: #B79CF0;
+    }
+
+    .speed-tile.is-down .speed-tile__value {
+        color: #C4ADF5;
+    }
+}
+
+@media (max-width: 860px) {
+    .speed {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* 测速源五个选项：放不下一行时折成两行（不横向滚动、不截字） */
+.speed__settings .seg {
+    flex-wrap: wrap;
+    border-radius: 20px;
+    overflow: visible;
+}
+
+.speed__settings .seg__item {
+    flex: 1 0 auto;
+    padding: 0 10px;
+}
+
+/* 测速榜：码表下面这一次的结果、测速记录每一行下面一行（超越比例 + 结果页 / 复制链接 / 删除，或失败原因 + 重试） */
+.speed-board {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+}
+
+.speed__left > .speed-board {
+    padding: 0 4px;
+}
+
+.speed-hist {
+    flex-wrap: wrap;
+}
+
+.speed-hist .speed-board {
+    flex: 1 1 100%;
+    padding-top: 8px;
+    border-top: 1px dashed var(--stroke);
+}
+
+.speed-board__text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.speed-board__pct {
+    color: var(--rose);
+    font-size: 14px;
+    font-weight: 750;
+}
+
+.speed-board__note {
+    color: var(--t2);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.speed-board__note.error-text {
+    flex: 1 1 auto;
+    color: var(--slow);
+    font-weight: 600;
+}
+
+.speed-board__actions {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.speed-board__actions a.btn {
+    text-decoration: none;
+}
+
+.speed-board__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.speed__settings .speed-board__actions {
+    margin-top: 10px;
+}
+
+.speed-board__consent p {
+    margin: 0 0 10px;
+    color: var(--t2);
+    font-size: 13.5px;
+    line-height: 1.6;
+}
+
+/* po0 槽位气泡（规格 po0-ggy-results.md §2）：锚定在「槽位」按钮上，右对齐往下弹，点外面关；样式同「切换订阅」菜单 */
+.slots {
+    position: relative;
+    flex: none;
+}
+
+.slots__pop {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 8px);
+    z-index: 40;
+    width: 300px;
+    max-width: calc(100vw - 64px);
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: var(--elev);
+    border: 1px solid var(--stroke);
+    box-shadow: 0 12px 32px var(--shadow);
+    text-align: left;
+    transform-origin: top right;
+    animation: pop .22s var(--soft-spring);
+}
+
+.slots__title {
+    font-size: 14px;
+    font-weight: 750;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.slots__summary {
+    margin-top: 2px;
+    color: var(--t2);
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.slots__summary.ok-text {
+    color: var(--good);
+}
+
+.slots__summary.warn-text {
+    color: var(--mid);
+}
+
+.slots__summary.error-text {
+    color: var(--slow);
+}
+
+.slots__list {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.slots__entry {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 0 10px;
+    border-radius: 10px;
+    background: var(--elev2);
+    font-family: var(--mono);
+    font-size: 12.5px;
+}
+
+.slots__entry.is-mine {
+    background: var(--soft);
+    color: var(--rose);
+    font-weight: 700;
+}
+
+.slots__entry.is-empty {
+    background: transparent;
+    border: 1px dashed var(--stroke);
+    color: var(--t2);
+    font-family: inherit;
+}
+
+.slots__ip {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.slots__tag {
+    flex: none;
+    color: var(--t2);
+    font-size: 11.5px;
+    font-weight: 650;
+}
+
+.slots__tag.is-mine {
+    color: var(--rose);
+}
+
+.slots__foot {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--stroke);
+    color: var(--t2);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+/* 窄屏：行尾按钮换到下一行后（.item.can-wrap）「槽位」在行首，气泡改成左对齐 */
+@media (max-width: 640px) {
+    .item.can-wrap .slots__pop {
+        left: 0;
+        right: auto;
+        transform-origin: top left;
+    }
+}
+
+/* 主控登记的 po0 在本机修改（规格 miaomiaowuC/Design/po0-panel-override.md）：本机关掉的那行变灰；行尾的开关与按钮竖直居中 */
+.item.is-off .item__main {
+    opacity: .55;
+}
+
+.item__actions .switch {
+    align-self: center;
+}
+
+.po0edit__enable {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 16px;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.po0edit__reset {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--stroke);
+}
+
+.po0edit__reset .hint {
+    margin: 0;
+}
+
+/* ---------- 本地规则（连接页「选去向」、本地规则页、同步到主控；规格 miaomiaowuC/Design/local-rules.md） ---------- */
+
+/* 去向文字：直连绿、代理强调色、拒绝红；不生效的灰色删除线 */
+.dest {
+    flex: none;
+    max-width: 220px;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dest.is-direct,
+.route-btn.is-direct,
+.route__action.is-direct .route__title {
+    color: var(--good);
+}
+
+.dest.is-proxy,
+.route-btn.is-proxy,
+.route__action.is-proxy .route__title {
+    color: var(--rose);
+}
+
+.dest.is-reject,
+.route-btn.is-reject,
+.route__action.is-reject .route__title {
+    color: var(--slow);
+}
+
+.dest.is-off,
+.route-btn.is-off {
+    color: var(--t2);
+    text-decoration: line-through;
+}
+
+/* 窄屏：先保域名，去向放不下再截 */
+@media (max-width: 640px) {
+    .item .dest {
+        flex: 0 1 auto;
+        max-width: 38%;
+    }
+}
+
+/* 连接行里的「选去向」：有本地规则时显示现在的去向 */
+.route-btn {
+    display: inline-block;
+    max-width: 150px;
+    line-height: 26px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.route__value {
+    margin-bottom: 12px;
+    color: var(--t2);
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.route__actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+}
+
+/* 三个等宽动作钮；当前规则正是这一条时 = 选中态（淡粉底 + 玫红描边，同节点格） */
+.route__action {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+    min-height: 52px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: var(--r-cell);
+    background: var(--elev2);
+    font: inherit;
+    cursor: pointer;
+    transition: transform var(--press) var(--ease-snappy), background-color var(--toggle) ease-out, box-shadow var(--toggle) ease-out;
+}
+
+.route__action:active {
+    transform: scale(.97);
+}
+
+.route__action:disabled {
+    opacity: .55;
+    cursor: default;
+    transform: none;
+}
+
+.route__action.is-on {
+    background: var(--soft);
+    box-shadow: inset 0 0 0 2px var(--rose);
+}
+
+.route__title {
+    font-weight: 750;
+}
+
+.route__caret {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 6px;
+    border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
+    transform: translateY(-3px) rotate(45deg);
+}
+
+.route__sub {
+    max-width: 100%;
+    color: var(--t2);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 代理组菜单：在弹窗里排在按钮下面（不浮起来，弹窗自己会滚） */
+.route__menu {
+    position: static;
+    max-width: none;
+    max-height: 260px;
+    margin-top: 8px;
+    box-shadow: none;
+}
+
+.route__current {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    margin-top: 12px;
+}
+
+.route__rule {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.route__rule .dest {
+    white-space: normal;
+}
+
+/* 本地规则页：行里的同步状态 */
+.sync-state {
+    font-weight: 650;
+}
+
+.sync-state.is-synced {
+    color: var(--good);
+}
+
+/* 同步到主控：「写到哪里」的一行、逐条结果 */
+.sync-dest {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 4px 0;
+}
+
+.sync-dest__mark {
+    flex: none;
+    width: 16px;
+    font-weight: 800;
+    text-align: center;
+}
+
+.sync-rules {
+    max-height: 240px;
+    overflow-y: auto;
+    border-radius: var(--r-cell);
+    background: var(--elev2);
+}
+
+.sync-rules__row {
+    padding: 8px 12px;
+}
+
+.sync-rules__row + .sync-rules__row {
+    border-top: 1px solid var(--stroke);
 }

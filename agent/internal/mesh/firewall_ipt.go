@@ -1,122 +1,124 @@
-//go:build linux
-
 package mesh
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
-	"os/exec"
-	"strings"
 
+	"github.com/Alumos/meowx-docker/agent/internal/fw"
 	"github.com/Alumos/meowx-docker/agent/internal/store"
 )
 
-// iptables-legacy 版的喵窝防火墙：内核没有 nf_tables 时用（规则与 nft 版一一对应），都在自己的链里，撤销时整链删。
-//   nat  MEOWX_MESH_POST（POSTROUTING）：-i <网卡> ! -o <网卡> MASQUERADE
-//   nat  MEOWX_MESH_PRE （PREROUTING） ：-i <网卡> -d <映射段> NETMAP --to <原网段>
-//   filter MEOWX_MESH_IN（INPUT）      ：已建立的放行，-i <网卡> DROP（不许访问 NAS 本身时）
+// 喵窝防火墙的 iptables 后端（群晖等没有 nf_tables 的内核，见 internal/fw），做的事同 firewall_linux.go 的 nftables 版：
+//   - 喵窝进来去局域网的做源地址转换：iptables 的 POSTROUTING 认不出入口网卡，先在 mangle FORWARD 给从 tailscale0 进来的包
+//     打标记（高 16 位 0x2026，不碰低位，别的程序的标记不受影响），nat POSTROUTING 按标记 MASQUERADE；
+//   - 映射段改回原网段：没有 NETMAP，逐个地址 DNAT，一个网段最多 256 个地址（/24），再大就报错、跳过那一段；
+//   - 喵窝里的设备不能访问 NAS 本身时，filter INPUT 最前面挂一条链：已建立的放回（RETURN，不替别的规则做主）、其余从 tailscale0 进来的丢弃；
+//   - Docker 把 FORWARD 设成丢弃：DOCKER-USER 里挂一条链放行 tailscale0 进出。
+// 全部在 MEOWX_MESH* 链里，撤的时候按前缀删。
 
-const iptBin = "iptables-legacy"
+const (
+	meshPost = "MEOWX_MESH_POST"
+	meshMark = "MEOWX_MESH_MARK"
+	meshPre  = "MEOWX_MESH_PRE"
+	meshIn   = "MEOWX_MESH_IN"
+	meshFwd  = "MEOWX_MESH_FWD"
 
-var iptChains = []struct{ table, chain, hook string }{
-	{"nat", "MEOWX_MESH_POST", "POSTROUTING"},
-	{"nat", "MEOWX_MESH_PRE", "PREROUTING"},
-	{"filter", "MEOWX_MESH_IN", "INPUT"},
-}
+	meshMarkValue = "0x20260000/0xffff0000"
+	maxMapped     = 256
+)
 
-func ipt(args ...string) error {
-	out, err := exec.Command(iptBin, append([]string{"-w"}, args...)...).CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			msg = err.Error()
-		}
-		return fmt.Errorf("%s %s：%s", iptBin, strings.Join(args, " "), msg)
-	}
-	return nil
-}
+// meshScript：iptables 规则；errs 是没法下发的映射段（太大 / 写错）
+func meshScript(s store.Mesh, sites []Site, dockerUser bool) (*fw.Script, []error) {
+	sc := &fw.Script{}
+	var errs []error
 
-func iptApply(s store.Mesh, sites []Site) error {
-	for _, c := range iptChains {
-		if err := ipt("-t", c.table, "-N", c.chain); err != nil {
-			iptRemove()
-			return err
-		}
-	}
-	rules := [][]string{
-		{"-t", "nat", "-A", "MEOWX_MESH_POST", "-i", device, "!", "-o", device, "-j", "MASQUERADE"},
-	}
+	sc.Chain("mangle", meshMark)
+	sc.Add("mangle", fmt.Sprintf("-A %s -i %s -j MARK --set-xmark %s", meshMark, device, meshMarkValue))
+	sc.Add("mangle", "-A FORWARD -j "+meshMark)
+
+	sc.Chain("nat", meshPost)
+	sc.Add("nat", fmt.Sprintf("-A %s -m mark --mark %s ! -o %s -j MASQUERADE", meshPost, meshMarkValue, device))
+	sc.Add("nat", "-A POSTROUTING -j "+meshPost)
+
+	var dnat []string
 	for _, site := range sites {
 		if !site.Mapped {
 			continue
 		}
-		_, adv, err1 := net.ParseCIDR(site.Advertised)
-		_, orig, err2 := net.ParseCIDR(site.Original)
-		if err1 != nil || err2 != nil || adv.IP.To4() == nil || orig.IP.To4() == nil {
+		rules, err := mappedDNAT(site)
+		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		rules = append(rules, []string{"-t", "nat", "-A", "MEOWX_MESH_PRE", "-i", device, "-d", adv.String(), "-j", "NETMAP", "--to", orig.String()})
+		dnat = append(dnat, rules...)
 	}
+	if len(dnat) > 0 {
+		sc.Chain("nat", meshPre)
+		for _, r := range dnat {
+			sc.Add("nat", "-A "+meshPre+" "+r)
+		}
+		sc.Add("nat", fmt.Sprintf("-A PREROUTING -i %s -j %s", device, meshPre))
+	}
+
 	if !s.HostAccess {
-		rules = append(rules,
-			[]string{"-t", "filter", "-A", "MEOWX_MESH_IN", "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"},
-			[]string{"-t", "filter", "-A", "MEOWX_MESH_IN", "-i", device, "-j", "DROP"})
+		sc.Chain("filter", meshIn)
+		sc.Add("filter", "-A "+meshIn+" -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN")
+		sc.Add("filter", fmt.Sprintf("-A %s -i %s -j DROP", meshIn, device))
+		sc.Add("filter", "-I INPUT 1 -j "+meshIn)
 	}
-	for _, c := range iptChains {
-		rules = append(rules, []string{"-t", c.table, "-I", c.hook, "-j", c.chain})
+	if dockerUser {
+		addDockerFwd(sc)
 	}
-	for _, r := range rules {
-		if err := ipt(r...); err != nil {
-			iptRemove()
-			return err
-		}
-	}
-	return nil
+	return sc, errs
 }
 
-func iptRemove() {
-	if _, err := exec.LookPath(iptBin); err != nil {
-		return
-	}
-	for _, c := range iptChains {
-		for ipt("-t", c.table, "-D", c.hook, "-j", c.chain) == nil {
-		}
-		_ = ipt("-t", c.table, "-F", c.chain)
-		_ = ipt("-t", c.table, "-X", c.chain)
-	}
+// addDockerFwd：DOCKER-USER 里挂 MEOWX_MESH_FWD 放行喵窝网卡进出（nftables 后端而 Docker 用 iptables-legacy 时也单独用它）
+func addDockerFwd(sc *fw.Script) {
+	sc.Chain("filter", meshFwd)
+	sc.Add("filter", fmt.Sprintf("-A %s -i %s -j ACCEPT", meshFwd, device))
+	sc.Add("filter", fmt.Sprintf("-A %s -o %s -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT", meshFwd, device))
+	sc.Add("filter", "-I DOCKER-USER 1 -j "+meshFwd)
 }
 
-func iptHasDockerUser() bool {
-	if _, err := exec.LookPath(iptBin); err != nil {
-		return false
+// mappedDNAT：映射段 → 原网段，主机号不变，一个地址一条
+func mappedDNAT(site Site) ([]string, error) {
+	_, adv, err1 := net.ParseCIDR(site.Advertised)
+	_, orig, err2 := net.ParseCIDR(site.Original)
+	if err1 != nil || err2 != nil || adv.IP.To4() == nil || orig.IP.To4() == nil {
+		return nil, fmt.Errorf("映射段 %s → %s 写错了", site.Advertised, site.Original)
 	}
-	return ipt("-t", "filter", "-S", "DOCKER-USER") == nil
+	ao, _ := adv.Mask.Size()
+	oo, _ := orig.Mask.Size()
+	if ao != oo {
+		return nil, fmt.Errorf("映射段 %s 与原网段 %s 大小不一样", site.Advertised, site.Original)
+	}
+	n := uint64(1) << (32 - ao)
+	if n > maxMapped {
+		return nil, fmt.Errorf("映射段 %s 太大：这台 NAS 的内核没有 NETMAP，只能逐个地址转换，最多 /24（256 个地址）", site.Advertised)
+	}
+	a := binary.BigEndian.Uint32(adv.IP.To4())
+	o := binary.BigEndian.Uint32(orig.IP.To4())
+	out := make([]string, 0, n)
+	for i := uint32(0); i < uint32(n); i++ {
+		out = append(out, fmt.Sprintf("-d %s/32 -j DNAT --to-destination %s", ipv4(a+i), ipv4(o+i)))
+	}
+	return out, nil
 }
 
-func iptDockerUserRules() [][]string {
-	return [][]string{
-		{"-o", device, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"},
-		{"-i", device, "-j", "ACCEPT"},
-	}
+func ipv4(v uint32) string {
+	b := make([]byte, 4)
+	binary.BigEndian.PutUint32(b, v)
+	return net.IP(b).String()
 }
 
-func iptDockerUserAllow() error {
-	iptDockerUserRemove()
-	// -I 插到最前：后插的在前，所以先插「回包」再插「进来的」
-	for _, r := range iptDockerUserRules() {
-		if err := ipt(append([]string{"-t", "filter", "-I", "DOCKER-USER"}, r...)...); err != nil {
-			return fmt.Errorf("在 DOCKER-USER 里放行 %s：%w", device, err)
-		}
-	}
-	return nil
-}
+const meshRelay = "MEOWX_MESH_RELAY"
 
-func iptDockerUserRemove() {
-	if !iptHasDockerUser() {
-		return
-	}
-	for _, r := range iptDockerUserRules() {
-		for ipt(append([]string{"-t", "filter", "-D", "DOCKER-USER"}, r...)...) == nil {
-		}
-	}
+// relayScript：设备中继的 UDP 端口放行（iptables 后端）：filter INPUT 最前面挂 MEOWX_MESH_RELAY，只放行这一个端口
+func relayScript(port int) *fw.Script {
+	sc := &fw.Script{}
+	sc.Chain("filter", meshRelay)
+	sc.Add("filter", fmt.Sprintf("-A %s -p udp --dport %d -j ACCEPT", meshRelay, port))
+	sc.Add("filter", "-I INPUT 1 -j "+meshRelay)
+	return sc
 }

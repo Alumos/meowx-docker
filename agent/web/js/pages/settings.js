@@ -119,7 +119,7 @@ export function SettingsPage({ active }) {
             <div class="account">
                 <${Logo} />
                 <div class="account__main">
-                    <div class="account__name">MeowX Docker 版</div>
+                    <div class="account__name">MeowX ${status?.edition || 'Docker 版'}</div>
                     <div class="account__host mono">控制服务 ${status?.version || '-'} · 内核 ${coreVersion || (running ? '…' : '没在运行')}</div>
                 </div>
             </div>

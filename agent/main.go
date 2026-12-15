@@ -14,6 +14,8 @@ import (
 
 	"github.com/Alumos/meowx-docker/agent/internal/api"
 	"github.com/Alumos/meowx-docker/agent/internal/app"
+	"github.com/Alumos/meowx-docker/agent/internal/fw"
+	"github.com/Alumos/meowx-docker/agent/internal/platform"
 	"github.com/Alumos/meowx-docker/agent/internal/update"
 )
 
@@ -35,7 +37,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	a.Log.Add("agent", "MeowX "+version+" 启动")
+	a.UIPort = envOr("MEOWX_UI_PORT", "7899")
+	a.Log.Add("agent", "MeowX "+version+" 启动（"+platform.Current().Edition+"）")
+	a.Log.Add("agent", "防火墙："+fw.Detect().Describe())
 	// 检查更新：读 GitHub Releases（MEOWX_UPDATE_REPO 可改成自己的仓库）
 	a.Update = &update.Updater{
 		Version: version, Repo: os.Getenv("MEOWX_UPDATE_REPO"),

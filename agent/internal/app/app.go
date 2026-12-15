@@ -30,9 +30,17 @@ type App struct {
 	Log      *core.Ring
 	Mesh     *mesh.Manager
 	Update   *update.Updater
+	Speed    *store.SpeedHistory // 网页「网络测速」的记录
+	Board    *store.SpeedBoard   // 网页「网络测速」上传到测速榜的本机设置（同意与否、install_id）
+
+	RuleSync *store.LocalRulesSync // 本地规则同步到主控的状态（localrules.go）
 
 	applyMu   sync.Mutex
 	lastError string
+
+	UIPort string        // 网页 / 接口端口（内核的订阅变更回调打到这里），空 = 7899
+	rt     realtimeState // 主控实时通道（realtime.go）
+	pins   entryPinState // 本机固定的入口被自动回退（entrypin.go，内核经 hook 交来）
 }
 
 const apiListen = "127.0.0.1:9090"
@@ -51,6 +59,8 @@ func New(version, dataDir, coreBinary, tsBinDir, uiPath string) (*App, error) {
 	a := &App{
 		Version: version, DataDir: dataDir, UIPath: uiPath,
 		Settings: settings, Profiles: profiles, Log: log,
+		Speed: store.OpenSpeedHistory(filepath.Join(dataDir, "speedtest-history.json")),
+		Board: store.OpenSpeedBoard(filepath.Join(dataDir, "speedboard.json")),
 		Core: &core.Supervisor{
 			Paths: core.Paths{
 				Binary:  coreBinary,
@@ -62,6 +72,7 @@ func New(version, dataDir, coreBinary, tsBinDir, uiPath string) (*App, error) {
 			Log:    log,
 		},
 	}
+	a.RuleSync = store.OpenLocalRulesSync(filepath.Join(dataDir, "local-rules-sync.json"))
 	_ = os.MkdirAll(a.Core.Paths.HomeDir, 0o755)
 	seedGeo(a.Core.Paths.HomeDir, log)
 	// AkileCDN 白名单上一次的结果只留到控制服务重启（同 OpenWrt 版的内存盘）：重启后第一轮一定写
@@ -74,6 +85,10 @@ func New(version, dataDir, coreBinary, tsBinDir, uiPath string) (*App, error) {
 				go func() { _ = a.Apply(context.Background()) }()
 			}
 		},
+	}
+	// 拉登录的主控的订阅时告诉主控白名单直连生效没有（X-MeowX-Mesh，规格 meshnet-whitelist-direct.md §B2）
+	profiles.MeshHeader = func(p store.Profile) string {
+		return store.MeshHeaderValue(p, a.panelHosts(), a.Mesh.DirectOn())
 	}
 	// 新订阅换上去之前用设置混进去、让内核试读（同 OpenWrt 版：按真实设置混入出完整配置再测）
 	profiles.Validate = func(ctx context.Context, data []byte) error {
@@ -140,8 +155,47 @@ func (a *App) buildConfig(profile []byte) ([]byte, error) {
 		UIPath:            a.UIPath,
 		ExtraFakeIPFilter: a.Mesh.Hosts(),
 		// Docker 版没有透明代理：TUN 一律关（runcfg 在 TUN 为 nil 时写 enable: false）
+		MeshDirect: a.Mesh.DirectOn(),
 	})
 }
+
+// panelHosts：登录的主控（panel.json 的 base / sub_base；没登录是零值）
+func (a *App) panelHosts() store.PanelHosts {
+	var h store.PanelHosts
+	if data, err := os.ReadFile(filepath.Join(a.Core.Paths.Panel, "panel.json")); err == nil {
+		_ = json.Unmarshal(data, &h)
+	}
+	return h
+}
+
+// MeshDirectChanged：开 / 关喵窝、退出喵窝、拨「白名单节点经喵窝连线」之后调，before = 改之前 DirectOn() 的值。
+// 生效与否变了：在用的是登录主控的订阅就重拉（带新的 X-MeowX-Mesh，主控据此给不给喵窝版节点），内核开着就按新状态重新生成
+// 运行配置（重拉失败也重新生成：关着时摘掉喵窝版节点）
+func (a *App) MeshDirectChanged(ctx context.Context, before bool) {
+	after := a.Mesh.DirectOn()
+	if after == before {
+		return
+	}
+	state := "不生效"
+	if after {
+		state = "生效"
+	}
+	a.Log.Add("mesh", "白名单节点经喵窝连线："+state)
+	s := a.Settings.Get()
+	if p, ok := a.Profiles.Get(s.Profile); ok && store.IsPanelSubscription(p, a.panelHosts()) {
+		if _, err := a.Profiles.Update(ctx, p.ID); err != nil {
+			a.Log.Add("agent", fmt.Sprintf("重拉订阅「%s」失败：%v", p.Name, err))
+		} else {
+			a.Log.Add("agent", fmt.Sprintf("重拉订阅「%s」", p.Name))
+		}
+	}
+	if s.Enabled {
+		_ = a.Apply(ctx)
+	}
+}
+
+// Po0ReportURLs：po0 实际上报的地址（同 po0ReportURLs），控制接口改了主控登记的一台后据此判断要不要重载
+func (a *App) Po0ReportURLs() []string { return a.po0ReportURLs() }
 
 // po0 实际上报的地址（开着 po0 加白时）：每台 po0 直连
 func (a *App) po0ReportURLs() []string {
@@ -202,7 +256,12 @@ func (a *App) applyLocked(ctx context.Context) error {
 		return err
 	}
 	a.Log.Add("agent", "启动内核")
-	return a.Core.Start(ctx)
+	if err := a.Core.Start(ctx); err != nil {
+		return err
+	}
+	// 主控实时通道：内核每次起来都要重新交给它（内核里只有落盘的覆盖表与订阅 rev，通道配置不落盘）
+	a.KickRealtime()
+	return nil
 }
 
 // Shutdown：容器停止时（停内核；喵窝收掉 tailscaled 与防火墙）
@@ -211,7 +270,7 @@ func (a *App) Shutdown() {
 	a.Mesh.Shutdown()
 }
 
-// Loop：定时任务（订阅自动更新、白名单上报），每分钟看一次
+// Loop：定时任务（订阅自动更新、白名单上报、喵窝的设备中继 / 路径上报），每分钟看一次
 func (a *App) Loop(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
@@ -225,6 +284,10 @@ func (a *App) Loop(ctx context.Context) {
 			if a.reportDue(now, lastReport) {
 				lastReport = now
 				a.panelReport(ctx, true)
+			}
+			// 喵窝开着：报路径、报中继、按主控的 desired 开关中继与防火墙（内核 panel mesh tick，规格 mesh-peer-relay.md §5.3）
+			if a.Settings.Get().Mesh.Enabled {
+				go a.Mesh.Tick(ctx, false)
 			}
 		}
 	}
@@ -300,6 +363,21 @@ func (a *App) AkileNodesConfig() string {
 		}
 	}
 	return run
+}
+
+// ReportSoon：打开 po0 加白 / 添加自定义 po0 之后在后台补报一次白名单（同 OpenWrt 版），界面过一会儿就能看到每台的结果；
+// 同定时上报，内核没在跑不报
+func (a *App) ReportSoon() {
+	if !a.Core.Status().Running {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if _, err := a.Core.Panel(ctx, "report"); err != nil {
+			a.Log.Add("agent", "白名单上报失败："+err.Error())
+		}
+	}()
 }
 
 // timer = 定时那一轮：AkileCDN 只在出口 IP 变了时才写（一条规则只放一个 IP，多台设备都开时别每 10 分钟互相覆盖）
