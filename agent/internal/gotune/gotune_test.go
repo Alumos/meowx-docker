@@ -7,14 +7,17 @@ func TestResolve(t *testing.T) {
 	if p := Resolve("AGENT", env(nil)); p.GOGC != "50" || p.GOMEMLIMIT != "" {
 		t.Fatalf("缺省：%+v", p)
 	}
-	if p := Resolve("CORE", env(nil)); p != (Params{}) {
-		t.Fatalf("内核不设缺省：%+v", p)
+	if p := Resolve("CORE", env(nil)); p.GOGC != "50" || p.GOMEMLIMIT != "" {
+		t.Fatalf("内核只调 GOGC、不设软上限：%+v", p)
+	}
+	if p := Resolve("TAILSCALE", env(nil)); p != (Params{}) {
+		t.Fatalf("tailscaled 不设缺省：%+v", p)
 	}
 	// 容器级设了：不再写（子进程继承）
 	if p := Resolve("AGENT", env(map[string]string{"GOGC": "200"})); p.GOGC != "" {
 		t.Fatalf("容器级：%+v", p)
 	}
-	if p := Resolve("CORE", env(map[string]string{"MEOWX_CORE_GOMEMLIMIT": "256MiB"})); p.GOMEMLIMIT != "256MiB" || p.GOGC != "" {
+	if p := Resolve("CORE", env(map[string]string{"MEOWX_CORE_GOMEMLIMIT": "256MiB"})); p.GOMEMLIMIT != "256MiB" || p.GOGC != "50" {
 		t.Fatalf("单独给内核：%+v", p)
 	}
 	// 单独给子进程的优先于一切

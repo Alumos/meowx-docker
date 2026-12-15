@@ -14,7 +14,7 @@
 | 透明代理（NAS 本机 / 容器 / 旁路由） | 有 | **去掉**：只用代理端口（混合端口 7890，HTTP + SOCKS5） |
 | 喵窝 | tailscale0 / 41641 | 网卡、端口可配（缺省 `meowx-ts` / 41642，与系统自带 Tailscale 错开）；防火墙后端同上游 `internal/fw` 运行时选；nftables 后端而 Docker 用 iptables-legacy 时（UGOS）往 legacy 的 DOCKER-USER 放行 |
 | 平台 | `MEOWX_PLATFORM=fnos` | 镜像里 `MEOWX_PLATFORM=docker`（报给主控 `linux` / `meowx-docker`，同上游通用 Docker 版实测过的值） |
-| 资源占用 | Go 缺省 | 内核 / tailscaled / 控制服务各有 GC 参数缺省值（`internal/gotune`），网页静态文件预压缩 + ETag，接口回包按需 gzip（[perf.md](perf.md)） |
+| 资源占用 | Go 缺省 | 内核与控制服务 `GOGC=50`、不设软上限（`internal/gotune`，可按进程覆盖），网页静态文件预压缩 + ETag，接口回包按需 gzip（[perf.md](perf.md)） |
 | 更新 | 经飞牛应用中心原地升级 | 只检查 GitHub Releases，网页给出 `docker compose pull && docker compose up -d` 与离线镜像包 |
 | 构建 | 自建 runner，x86 + arm | GitHub Actions `ubuntu-latest`，只 amd64 |
 
