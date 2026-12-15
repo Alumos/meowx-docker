@@ -1,7 +1,8 @@
 // Package gotune：控制服务与它拉起的 Go 程序（内核、tailscaled）的 GC 参数。
 //
-// Go 程序缺省 GOGC=100：堆长到上次 GC 后存活量的 2 倍才回收，又没有内存上限——NAS 上常驻的几个进程白占不少内存。
-// 这里给每个子进程定一组缺省值（数值见 Defaults，按 docs/perf.md 的实测定的）：
+// 缺省值按 docs/perf.md 的实测定：内核与 tailscaled 调 GC 几乎省不下内存（常驻的大头不在堆上），软上限设低了
+// 反而让 GC 空转、CPU 翻好几倍（实测 64MiB 时 400 条连接的 CPU 是 8 倍）——所以它们不设缺省，只留给用户按需覆盖；
+// 控制服务 GOGC=50 空闲时省一点（GOGC=50 + 24MiB 实测 17.4 → 14.7MB），几乎不花 CPU、不会空转。优先级：
 //
 //	MEOWX_<名>_GOGC / MEOWX_<名>_GOMEMLIMIT   单独给某个子进程（名 = CORE / TAILSCALE / AGENT），优先
 //	GOGC / GOMEMLIMIT（compose 里设的）        容器级：设了就原样继承，这里不覆盖
@@ -25,9 +26,9 @@ type Params struct {
 
 // Defaults：各子进程的缺省（docs/perf.md）
 var Defaults = map[string]Params{
-	"CORE":      {GOGC: "50", GOMEMLIMIT: "96MiB"},
-	"TAILSCALE": {GOGC: "50", GOMEMLIMIT: "48MiB"},
-	"AGENT":     {GOGC: "50", GOMEMLIMIT: "24MiB"},
+	"CORE":      {},
+	"TAILSCALE": {},
+	"AGENT":     {GOGC: "50"},
 }
 
 // Resolve：按优先级算出这个子进程该用的值；getenv 测试里换掉

@@ -19,8 +19,8 @@ services:
       - MEOWX_TS_PORT=41642
       # 平台（只影响网页上的版本名、报给主控的系统名）：docker（缺省）/ ugreen / synology / qnap
       # - MEOWX_PLATFORM=docker
-      # 内存：缺省已按实测调好（docs/perf.md）；内存特别紧时可再收紧，例如内核软上限 64MiB
-      # - MEOWX_CORE_GOMEMLIMIT=64MiB
+      # GC 参数（docs/perf.md）：缺省只调了控制服务。内核可按需设，但软上限别低于它实际用的内存（否则 CPU 会飙）
+      # - MEOWX_CORE_GOGC=50
     volumes:
       # 设置、订阅、主控账户、喵窝身份都在这里；升级、重建容器都不丢
       - ./data:/data
