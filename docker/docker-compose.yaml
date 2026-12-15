@@ -17,6 +17,10 @@ services:
       # 喵窝的网卡名与 UDP 端口：缺省与系统自带的 Tailscale（tailscale0 / 41641）错开
       - MEOWX_TS_DEVICE=meowx-ts
       - MEOWX_TS_PORT=41642
+      # 平台（只影响网页上的版本名、报给主控的系统名）：docker（缺省）/ ugreen / synology / qnap
+      # - MEOWX_PLATFORM=docker
+      # 内存：缺省已按实测调好（docs/perf.md）；内存特别紧时可再收紧，例如内核软上限 64MiB
+      # - MEOWX_CORE_GOMEMLIMIT=64MiB
     volumes:
       # 设置、订阅、主控账户、喵窝身份都在这里；升级、重建容器都不丢
       - ./data:/data

@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Alumos/meowx-docker/agent/internal/gotune"
 	"github.com/Alumos/meowx-docker/agent/internal/platform"
 )
 
@@ -125,6 +126,7 @@ func (s *Supervisor) spawn(epoch int) error {
 	cmd := exec.Command(s.Paths.Binary, "-d", s.Paths.HomeDir, "-f", s.Paths.ConfigPath())
 	cmd.Env = append(os.Environ(), s.Paths.PanelEnv()...)
 	cmd.Env = append(cmd.Env, "SAFE_PATHS="+s.Paths.HomeDir)
+	cmd.Env = append(cmd.Env, gotune.Env("CORE")...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

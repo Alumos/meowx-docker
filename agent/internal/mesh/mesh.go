@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Alumos/meowx-docker/agent/internal/core"
+	"github.com/Alumos/meowx-docker/agent/internal/gotune"
 	"github.com/Alumos/meowx-docker/agent/internal/platform"
 	"github.com/Alumos/meowx-docker/agent/internal/store"
 )
@@ -127,6 +128,7 @@ func (m *Manager) startDaemon() error {
 		"--tun="+device,
 		"--port="+port)
 	cmd.Env = append(os.Environ(), "TS_NO_LOGS_NO_SUPPORT=true")
+	cmd.Env = append(cmd.Env, gotune.Env("TAILSCALE")...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

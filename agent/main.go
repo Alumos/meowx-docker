@@ -15,6 +15,7 @@ import (
 	"github.com/Alumos/meowx-docker/agent/internal/api"
 	"github.com/Alumos/meowx-docker/agent/internal/app"
 	"github.com/Alumos/meowx-docker/agent/internal/fw"
+	"github.com/Alumos/meowx-docker/agent/internal/gotune"
 	"github.com/Alumos/meowx-docker/agent/internal/platform"
 	"github.com/Alumos/meowx-docker/agent/internal/update"
 )
@@ -32,6 +33,7 @@ func envOr(key, def string) string {
 }
 
 func main() {
+	gotune.ApplySelf() // GC 参数（internal/gotune）：没在 compose 里设时用缺省
 	a, err := app.New(version, envOr("MEOWX_DATA", "/data"), envOr("MEOWX_CORE", "/usr/bin/meowx-core"),
 		envOr("MEOWX_TAILSCALE_DIR", "/usr/bin"), envOr("MEOWX_DASHBOARD", ""))
 	if err != nil {

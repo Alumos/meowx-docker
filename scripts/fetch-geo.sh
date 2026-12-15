@@ -12,7 +12,7 @@ mkdir -p "$CACHE" "$OUT"
 for pair in "geosite.dat:GeoSite.dat" "geoip.dat:GeoIP.dat" "country.mmdb:Country.mmdb" "GeoLite2-ASN.mmdb:ASN.mmdb"; do
     src="${pair%%:*}"; dst="${pair##*:}"
     if [ ! -s "$CACHE/$dst" ] || [ -n "${GEO_REFRESH:-}" ]; then
-        curl -fsSL --retry 3 -o "$CACHE/$dst.tmp" "$BASE/$src"
+        curl -fsSL --retry 5 --retry-all-errors -o "$CACHE/$dst.tmp" "$BASE/$src"
         mv "$CACHE/$dst.tmp" "$CACHE/$dst"
     fi
     cp "$CACHE/$dst" "$OUT/$dst"

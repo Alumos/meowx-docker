@@ -98,8 +98,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/mesh/netcheck", s.meshNetcheck)
 
 	mux.Handle("/api/core/", s.coreProxy())
-	mux.Handle("/", http.FileServerFS(s.Web))
-	return s.auth(mux)
+	mux.Handle("/", loadStatic(s.Web))
+	return withGzip(s.auth(mux))
 }
 
 // ---------- 网页密码 ----------

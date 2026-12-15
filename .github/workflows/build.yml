@@ -83,8 +83,14 @@ jobs:
             --label org.opencontainers.image.version=${{ steps.version.outputs.version }} \
             --label org.opencontainers.image.licenses=GPL-3.0 \
             docker
-          docker run --rm --entrypoint /usr/bin/meowx-core "$IMAGE:${{ steps.version.outputs.version }}" -v
-          docker run --rm --entrypoint /usr/bin/tailscale "$IMAGE:${{ steps.version.outputs.version }}" version
+          img="$IMAGE:${{ steps.version.outputs.version }}"
+          docker run --rm --entrypoint /usr/bin/meowx-core "$img" -v
+          docker run --rm --entrypoint /usr/bin/tailscale "$img" version
+          # scratch 底子：确认 iptables-legacy 的动态库都在、busybox 能用、证书与时区数据带上了
+          docker run --rm --entrypoint /usr/sbin/iptables-legacy "$img" --version
+          docker run --rm --entrypoint /usr/sbin/iptables-nft "$img" --version
+          docker run --rm --entrypoint /bin/sh "$img" -c 'test -s /etc/ssl/certs/ca-certificates.crt && test -f /usr/share/zoneinfo/Asia/Shanghai && ls /usr/bin/meowx-agent /usr/share/meowx/geo/'
+          docker history --format '{{.Size}}\t{{.CreatedBy}}' "$img" | cut -c1-120
           docker images "$IMAGE"
 
       - name: push
